@@ -2,6 +2,8 @@
   "name": "ml-lite",
   "private": true,
   "version": "1.0.0",
+  "description": "Motor de inteligencia artificial Zero-Alloc en AssemblyScript sobre WebAssembly (redes neuronales, Ensemble-SINDy + RK4, logística y RL) con frontend modular en SolidJS.",
+  "author": "Edison Manrique Chocce",
   "type": "module",
   "scripts": {
     "asbuild": "asc assembly/index.ts --target release --outFile public/ai-engine.wasm --optimizeLevel 3 --shrinkLevel 0 --converge --runtime stub --exportRuntime --initialMemory 96 --maximumMemory 512",
