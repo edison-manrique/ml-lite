@@ -55,6 +55,8 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
     loss: 0.25,
     winRatePct: 0,
     nonLossRatePct: 0,
+    tacticalWinPct: 0,
+    blockPct: 0,
   });
   const [michiHistory, setMichiHistory] = createSignal<LossPoint[]>([]);
   const [michiScore, setMichiScore] = createSignal({ human: 0, ai: 0, draw: 0 });
@@ -501,8 +503,8 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
               <div>
                 <h2 class={styles.cardTitle}>Tablero de Michi contra Red Q-WASM</h2>
                 <p class={styles.cardDesc}>
-                  Red [9→36→24→9] entrenada por Diferencia Temporal (TD). Empieza con pesos
-                  aleatorios y aprende táctica con cada lote de Self-Play.
+                  Red [27→96→64→9] entrenada con Bellman Minimax-TD y Replay Priorizado. Prioriza
+                  rematar (+1.00) sobre defender (≤+0.65).
                 </p>
               </div>
               <label class={styles.checkboxRow}>
@@ -594,12 +596,16 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
 
             <div class={styles.statGrid}>
               <div class={styles.statItem}>
-                <span class={styles.statLbl}>Victorias IA (vs Azar)</span>
-                <div class={`${styles.statNum} tabular`}>{michiEval().winRatePct.toFixed(0)}%</div>
+                <span class={styles.statLbl}>Victorias / No-derrota (Azar)</span>
+                <div class={`${styles.statNum} tabular`}>
+                  {michiEval().winRatePct.toFixed(0)}% / {michiEval().nonLossRatePct.toFixed(0)}%
+                </div>
               </div>
               <div class={styles.statItem}>
-                <span class={styles.statLbl}>No-derrotas IA</span>
-                <div class={`${styles.statNum} tabular`}>{michiEval().nonLossRatePct.toFixed(0)}%</div>
+                <span class={styles.statLbl}>Remate 1-mov / Bloqueo</span>
+                <div class={`${styles.statNum} tabular`}>
+                  {michiEval().tacticalWinPct.toFixed(0)}% / {michiEval().blockPct.toFixed(0)}%
+                </div>
               </div>
               <div class={styles.statItem}>
                 <span class={styles.statLbl}>Duelo humano (X / E / O)</span>

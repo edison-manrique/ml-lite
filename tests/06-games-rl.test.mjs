@@ -28,24 +28,38 @@ function checkMichi(board) {
   return { winner: null, isDraw: !board.some((c) => c === 0) };
 }
 
-function findImmediateWin(board, player) {
+function findAllWins(board, player) {
+  const wins = [];
   const tmp = [...board];
   for (let i = 0; i < 9; i++) {
     if (tmp[i] !== 0) continue;
     tmp[i] = player;
-    if (checkMichi(tmp).winner === player) return i;
+    if (checkMichi(tmp).winner === player) wins.push(i);
     tmp[i] = 0;
   }
-  return -1;
+  return wins;
 }
 
-test('06 · RL Juegos: Michi Q-Network [9→36→24→9] mejora tasa de victorias/no-derrota sin fugas', async () => {
+function encodeBoard27(board) {
+  const vec = new Float32Array(27);
+  for (let i = 0; i < 9; i++) {
+    if (board[i] === 1) vec[i] = 1;
+    else if (board[i] === -1) vec[9 + i] = 1;
+    else vec[18 + i] = 1;
+  }
+  return vec;
+}
+
+function rotateBoard90(b) {
+  return [b[6], b[3], b[0], b[7], b[4], b[1], b[8], b[5], b[2]];
+}
+
+test('06 · RL Juegos: Michi Q-Network [27→96→64→9] detecta remate inmediato antes que defender', async () => {
   const engine = await createWasmEngine();
-  engine.buildModel([9, 36, 24, 9], ActivationKind.SiLU, TaskKind.Regression, 91);
+  engine.buildModel([27, 96, 64, 9], ActivationKind.SiLU, TaskKind.Regression, 91);
 
   const chooseMove = (board) => {
-    const vec = Float32Array.from(board);
-    const q = engine.predictBatch(vec, 1, 9);
+    const q = engine.predictBatch(encodeBoard27(board), 1, 9);
     let best = -1;
     let bestQ = -Infinity;
     for (let i = 0; i < 9; i++) {
@@ -57,139 +71,240 @@ test('06 · RL Juegos: Michi Q-Network [9→36→24→9] mejora tasa de victoria
     return best;
   };
 
-  const evalVsRandom = (games = 40) => {
-    const rng = seededPrng(4049);
-    let wins = 0;
-    let draws = 0;
-    for (let g = 0; g < games; g++) {
-      const b = new Array(9).fill(0);
-      let turn = g % 2 === 0 ? 1 : -1;
-      for (let ply = 0; ply < 9; ply++) {
-        const legal = [];
-        for (let i = 0; i < 9; i++) if (b[i] === 0) legal.push(i);
-        if (legal.length === 0) break;
-        if (turn === 1) {
-          b[chooseMove(b)] = 1;
-        } else {
-          b[legal[Math.floor(rng() * legal.length)]] = -1;
-        }
-        const st = checkMichi(b);
-        if (st.winner === 1) {
-          wins++;
-          break;
-        }
-        if (st.winner === -1) break;
-        if (st.isDraw) {
-          draws++;
-          break;
-        }
-        turn = turn === 1 ? -1 : 1;
+  // Enumerar todos los tableros tácticos con remate simultáneo a amenaza rival
+  const seen = new Set();
+  const bothWinAndBlock = [];
+  const blockOnly = [];
+  const dfs = (b, turn) => {
+    const key = `${b.join(',')}:${turn}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const st = checkMichi(b);
+    if (st.winner !== null || st.isDraw) return;
+    if (turn === 1) {
+      const w1 = findAllWins(b, 1);
+      const w2 = findAllWins(b, -1);
+      if (w1.length > 0 && w2.length > 0) bothWinAndBlock.push({ b: [...b], wins: w1, threats: w2 });
+      else if (w1.length === 0 && w2.length === 1) blockOnly.push({ b: [...b], threat: w2[0] });
+    }
+    for (let i = 0; i < 9; i++) {
+      if (b[i] === 0) {
+        b[i] = turn;
+        dfs(b, -turn);
+        b[i] = 0;
       }
     }
-    return ((wins + draws) / games) * 100;
   };
-
-  const baselineNonLoss = evalVsRandom(40);
+  dfs(new Array(9).fill(0), 1);
+  dfs(new Array(9).fill(0), -1);
 
   const rng = seededPrng(9101);
-  const maxReplay = 512;
-  const replayX = new Float32Array(maxReplay * 9);
-  const replayY = new Float32Array(maxReplay * 9);
-  let rCount = 0;
-  let rWrite = 0;
+  const replayBoards = [];
+  const replayKeys = new Set();
+
+  const addRotations = (board) => {
+    let cur = [...board];
+    for (let r = 0; r < 4; r++) {
+      const key = cur.join(',');
+      if (!replayKeys.has(key) && replayBoards.length < 4200) {
+        replayBoards.push([...cur]);
+        replayKeys.add(key);
+      }
+      cur = rotateBoard90(cur);
+    }
+  };
 
   for (let round = 0; round < 3; round++) {
-    const transitions = [];
-    const eps = Math.max(0.15, 0.5 - round * 0.14);
-    for (let ep = 0; ep < 140; ep++) {
+    const eps = Math.max(0.2, 0.82 - round * 0.14);
+    for (let ep = 0; ep < 320; ep++) {
       const b = new Array(9).fill(0);
-      let turn = ep % 2 === 0 ? 1 : -1;
-      let pendingState = null;
-      let pendingAction = -1;
+      if (ep % 2 === 1) {
+        const pre = 1 + Math.floor(rng() * 6);
+        let t = ep % 4 === 1 ? 1 : -1;
+        for (let k = 0; k < pre; k++) {
+          const leg = [];
+          for (let i = 0; i < 9; i++) if (b[i] === 0) leg.push(i);
+          if (leg.length === 0 || checkMichi(b).winner !== null) break;
+          b[leg[Math.floor(rng() * leg.length)]] = t;
+          t = -t;
+        }
+        const preSt = checkMichi(b);
+        if (preSt.winner !== null || preSt.isDraw) continue;
+      }
       for (let ply = 0; ply < 9; ply++) {
-        const legal = [];
-        for (let i = 0; i < 9; i++) if (b[i] === 0) legal.push(i);
-        if (legal.length === 0) break;
-        if (turn === 1) {
-          const sv = Float32Array.from(b);
-          let act = -1;
-          if (rng() < eps) {
-            const w = findImmediateWin(b, 1);
-            const blk = findImmediateWin(b, -1);
-            act = rng() < 0.4 && (w >= 0 || blk >= 0) ? (w >= 0 ? w : blk) : legal[Math.floor(rng() * legal.length)];
-          } else {
-            act = chooseMove(b);
-          }
-          if (pendingState !== null) {
-            transitions.push({ state: pendingState, action: pendingAction, reward: 0, nextState: sv, nextBoard: [...b] });
-          }
-          b[act] = 1;
-          const st = checkMichi(b);
-          if (st.winner === 1) {
-            transitions.push({ state: sv, action: act, reward: 1, nextState: null, nextBoard: null });
-            pendingState = null;
-            break;
-          } else if (st.isDraw) {
-            transitions.push({ state: sv, action: act, reward: 0.25, nextState: null, nextBoard: null });
-            pendingState = null;
-            break;
-          }
-          pendingState = sv;
-          pendingAction = act;
-        } else {
-          const w = findImmediateWin(b, -1);
-          const blk = findImmediateWin(b, 1);
-          const oppAct = ep % 3 !== 0 && w >= 0 ? w : ep % 3 !== 0 && blk >= 0 ? blk : legal[Math.floor(rng() * legal.length)];
-          b[oppAct] = -1;
-          const st = checkMichi(b);
-          if (st.winner === -1) {
-            if (pendingState !== null) transitions.push({ state: pendingState, action: pendingAction, reward: -1, nextState: null, nextBoard: null });
-            break;
-          } else if (st.isDraw) {
-            if (pendingState !== null) transitions.push({ state: pendingState, action: pendingAction, reward: 0.25, nextState: null, nextBoard: null });
-            break;
+        const leg = [];
+        for (let i = 0; i < 9; i++) if (b[i] === 0) leg.push(i);
+        if (leg.length === 0) break;
+        addRotations(b);
+        const act = rng() < eps ? leg[Math.floor(rng() * leg.length)] : chooseMove(b);
+        b[act] = 1;
+        const st1 = checkMichi(b);
+        if (st1.winner !== null || st1.isDraw) break;
+        const leg2 = [];
+        for (let i = 0; i < 9; i++) if (b[i] === 0) leg2.push(i);
+        if (leg2.length === 0) break;
+        const ow = findAllWins(b, -1)[0] ?? -1;
+        const ob = findAllWins(b, 1)[0] ?? -1;
+        const oact = ep % 3 !== 0 && ow >= 0 ? ow : ep % 3 !== 0 && ob >= 0 && rng() < 0.5 ? ob : leg2[Math.floor(rng() * leg2.length)];
+        b[oact] = -1;
+        const st2 = checkMichi(b);
+        if (st2.winner !== null || st2.isDraw) break;
+      }
+    }
+
+    const totalR = replayBoards.length;
+    const curAll = new Float32Array(totalR * 9);
+    for (let off = 0; off < totalR; off += 1000) {
+      const ch = Math.min(1000, totalR - off);
+      const inp = new Float32Array(ch * 27);
+      for (let j = 0; j < ch; j++) inp.set(encodeBoard27(replayBoards[off + j]), j * 27);
+      curAll.set(engine.predictBatch(inp, ch, 9), off * 9);
+    }
+
+    const scored = [];
+    for (let i = 0; i < totalR; i++) {
+      const b = replayBoards[i];
+      const wins = findAllWins(b, 1);
+      const threats = findAllWins(b, -1);
+      let bm = -1;
+      let bq = -Infinity;
+      let sq = -Infinity;
+      for (let a = 0; a < 9; a++) {
+        if (b[a] === 0) {
+          const q = curAll[i * 9 + a];
+          if (q > bq) {
+            sq = bq;
+            bq = q;
+            bm = a;
+          } else if (q > sq) sq = q;
+        }
+      }
+      let prio = rng() * 0.45;
+      if (wins.length > 0 && !wins.includes(bm)) prio += 4.0;
+      else if (wins.length === 0 && threats.length === 1 && bm !== threats[0]) prio += 3.5;
+      else if (wins.length > 0 && bq - sq < 0.22) prio += 2.0;
+      else if (wins.length > 0 && threats.length > 0) prio += 1.2;
+      scored.push({ b, prio });
+    }
+    scored.sort((a, b) => b.prio - a.prio);
+
+    const N = Math.min(totalR, 1920);
+    const sel = scored.slice(0, N).map((s) => s.b);
+    for (let i = sel.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const t = sel[i];
+      sel[i] = sel[j];
+      sel[j] = t;
+    }
+
+    const afterStates = [];
+    const afterMeta = [];
+    for (let i = 0; i < N; i++) {
+      const b = sel[i];
+      const row = new Array(9);
+      for (let a = 0; a < 9; a++) {
+        if (b[a] !== 0) {
+          row[a] = { fixed: -1.0 };
+          continue;
+        }
+        const b1 = [...b];
+        b1[a] = 1;
+        const s1 = checkMichi(b1);
+        if (s1.winner === 1) {
+          row[a] = { fixed: 1.0 };
+          continue;
+        }
+        if (s1.isDraw) {
+          row[a] = { fixed: 0.1 };
+          continue;
+        }
+        if (findAllWins(b1, -1).length > 0) {
+          row[a] = { fixed: -0.95 };
+          continue;
+        }
+        const start = afterStates.length;
+        for (let o = 0; o < 9; o++) {
+          if (b1[o] === 0) {
+            const b2 = [...b1];
+            b2[o] = -1;
+            const s2 = checkMichi(b2);
+            if (!s2.isDraw && s2.winner === null) afterStates.push({ draw: false, b2 });
+            else afterStates.push({ draw: true });
           }
         }
-        turn = turn === 1 ? -1 : 1;
+        row[a] = { fixed: null, start, end: afterStates.length };
       }
+      afterMeta.push(row);
     }
 
-    const cnt = Math.min(transitions.length, 400);
-    const curB = new Float32Array(cnt * 9);
-    const nextB = new Float32Array(cnt * 9);
-    for (let i = 0; i < cnt; i++) {
-      curB.set(transitions[i].state, i * 9);
-      if (transitions[i].nextState) nextB.set(transitions[i].nextState, i * 9);
+    const validList = [];
+    const validIdxMap = new Int32Array(afterStates.length).fill(-1);
+    for (let k = 0; k < afterStates.length; k++) {
+      if (!afterStates[k].draw) {
+        validIdxMap[k] = validList.length;
+        validList.push(afterStates[k].b2);
+      }
     }
-    const curQ = new Float32Array(engine.predictBatch(curB, cnt, 9));
-    const nextQ = new Float32Array(engine.predictBatch(nextB, cnt, 9));
-    for (let i = 0; i < cnt; i++) {
-      const tr = transitions[i];
-      const target = new Float32Array(9);
-      for (let c = 0; c < 9; c++) target[c] = tr.state[c] !== 0 ? -0.95 : curQ[i * 9 + c];
-      let td = tr.reward;
-      if (tr.nextState && tr.nextBoard) {
+    const b2MaxQ = new Float32Array(validList.length);
+    for (let off = 0; off < validList.length; off += 1000) {
+      const ch = Math.min(1000, validList.length - off);
+      const inp = new Float32Array(ch * 27);
+      for (let j = 0; j < ch; j++) inp.set(encodeBoard27(validList[off + j]), j * 27);
+      const out = engine.predictBatch(inp, ch, 9);
+      for (let j = 0; j < ch; j++) {
+        const bb = validList[off + j];
         let mx = -Infinity;
-        for (let c = 0; c < 9; c++) if (tr.nextBoard[c] === 0 && nextQ[i * 9 + c] > mx) mx = nextQ[i * 9 + c];
-        if (Number.isFinite(mx)) td = tr.reward + 0.9 * mx;
+        for (let c = 0; c < 9; c++) if (bb[c] === 0 && out[j * 9 + c] > mx) mx = out[j * 9 + c];
+        b2MaxQ[off + j] = Number.isFinite(mx) ? mx : 0;
       }
-      target[tr.action] = Math.max(-1, Math.min(1, td));
-      replayX.set(tr.state, rWrite * 9);
-      replayY.set(target, rWrite * 9);
-      rWrite = (rWrite + 1) % maxReplay;
-      if (rCount < maxReplay) rCount++;
     }
 
-    engine.loadContinuousBatch(replayX.subarray(0, rCount * 9), replayY.subarray(0, rCount * 9), rCount);
-    const stats = engine.trainMiniBatch(12, 32, 0.012, 1e-4);
-    assert.equal(stats.telemetry.scratchUsedBytes, 0);
+    const batchX = new Float32Array(N * 27);
+    const batchY = new Float32Array(N * 9);
+    for (let i = 0; i < N; i++) {
+      batchX.set(encodeBoard27(sel[i]), i * 27);
+      const row = afterMeta[i];
+      for (let a = 0; a < 9; a++) {
+        const m = row[a];
+        if (m.fixed !== null) batchY[i * 9 + a] = m.fixed;
+        else {
+          let mv = Infinity;
+          for (let k = m.start; k < m.end; k++) {
+            const v = afterStates[k].draw ? 0.1 : 0.65 * b2MaxQ[validIdxMap[k]];
+            if (v < mv) mv = v;
+          }
+          batchY[i * 9 + a] = Math.max(-0.95, Math.min(0.65, mv));
+        }
+      }
+    }
+
+    const lr = 0.007 / (1 + 0.12 * round);
+    const half = N > 1024 ? Math.ceil(N / 2) : N;
+    for (let off = 0; off < N; off += half) {
+      const ch = Math.min(half, N - off);
+      engine.loadContinuousBatch(batchX.subarray(off * 27, (off + ch) * 27), batchY.subarray(off * 9, (off + ch) * 9), ch);
+      const stats = engine.trainMiniBatch(20, 32, lr, 1e-4);
+      assert.equal(stats.telemetry.scratchUsedBytes, 0);
+    }
   }
 
-  const trainedNonLoss = evalVsRandom(40);
+  let bothWinHits = 0;
+  for (const s of bothWinAndBlock) {
+    if (s.wins.includes(chooseMove(s.b))) bothWinHits++;
+  }
+  const bothWinPct = (bothWinHits / bothWinAndBlock.length) * 100;
+
+  let blockHits = 0;
+  for (const s of blockOnly) {
+    if (chooseMove(s.b) === s.threat) blockHits++;
+  }
+  const blockPct = (blockHits / blockOnly.length) * 100;
+
   assert.ok(
-    trainedNonLoss >= Math.max(70, baselineNonLoss + 10),
-    `Michi debía mejorar claramente: base=${baselineNonLoss}%, entrenado=${trainedNonLoss}%`
+    bothWinPct >= 97,
+    `Michi prefirió defender en lugar de ganar inmediatamente: remates=${bothWinPct.toFixed(1)}%`
   );
+  assert.ok(blockPct >= 90, `Precisión defensiva insuficiente: ${blockPct.toFixed(1)}%`);
   assert.equal(engine.getTelemetry().scratchUsedBytes, 0);
 });
 
