@@ -199,8 +199,13 @@ export class MichiLearningAgent {
     }
   }
 
-  trainEpisodes(episodes = 160): { evalStats: MichiEvalStats; trainStats: NetworkStats } {
-    const rolloutEpisodes = Math.max(episodes, 280);
+  private prepareTrainingBatch(episodes: number): {
+    batchX: Float32Array;
+    batchY: Float32Array;
+    sampleCount: number;
+    lr: number;
+  } {
+    const rolloutEpisodes = Math.max(episodes, 260);
     const eps = Math.max(0.18, 0.82 - this.trainRounds * 0.14);
 
     // 1. Self-Play exploratorio (aperturas normales + tableros intermedios para cobertura táctica)
@@ -290,7 +295,8 @@ export class MichiLearningAgent {
     }
     scored.sort((a, b) => b.prio - a.prio);
 
-    const N = Math.min(totalR, 1920);
+    // Un único lote optimizado de 1024 muestras (máximo nativo WASM sin doblar pasadas)
+    const N = Math.min(totalR, 1024);
     const selected = scored.slice(0, N).map((s) => s.board);
     for (let i = selected.length - 1; i > 0; i--) {
       const j = Math.floor(this.rand() * (i + 1));
@@ -299,12 +305,13 @@ export class MichiLearningAgent {
       selected[j] = tmp;
     }
 
-    // 3. Respaldo Bellman Minimax 1-ply (gamma = 0.65 -> remate +1.00 >> defensa <= +0.65)
+    // 3. Respaldo Bellman Minimax 1-ply deduplicando tableros b2 idénticos (reduce ~5x forward passes)
     type ActionTargetMeta =
       | { fixed: number }
-      | { fixed: null; start: number; end: number };
-    const afterStates: Array<{ draw: boolean; b2?: MichiCell[] }> = [];
+      | { fixed: null; indices: number[] };
     const afterMeta: ActionTargetMeta[][] = [];
+    const validAfter: MichiCell[][] = [];
+    const validKeyToIdx = new Map<string, number>();
 
     for (let i = 0; i < N; i++) {
       const b = selected[i];
@@ -329,31 +336,29 @@ export class MichiLearningAgent {
           rowMeta[a] = { fixed: -0.95 };
           continue;
         }
-        const start = afterStates.length;
+        const indices: number[] = [];
         for (let o = 0; o < 9; o++) {
           if (b1[o] === 0) {
             const b2 = [...b1] as MichiCell[];
             b2[o] = -1;
             const s2 = checkMichiState(b2);
             if (!s2.isDraw && s2.winner === null) {
-              afterStates.push({ draw: false, b2 });
+              const key = b2.join(',');
+              let idx = validKeyToIdx.get(key);
+              if (idx === undefined) {
+                idx = validAfter.length;
+                validKeyToIdx.set(key, idx);
+                validAfter.push(b2);
+              }
+              indices.push(idx);
             } else {
-              afterStates.push({ draw: true });
+              indices.push(-1);
             }
           }
         }
-        rowMeta[a] = { fixed: null, start, end: afterStates.length };
+        rowMeta[a] = { fixed: null, indices };
       }
       afterMeta.push(rowMeta);
-    }
-
-    const validAfter: MichiCell[][] = [];
-    const validIdxMap = new Int32Array(afterStates.length).fill(-1);
-    for (let k = 0; k < afterStates.length; k++) {
-      if (!afterStates[k].draw && afterStates[k].b2) {
-        validIdxMap[k] = validAfter.length;
-        validAfter.push(afterStates[k].b2!);
-      }
     }
 
     const b2MaxQ = new Float32Array(validAfter.length);
@@ -385,8 +390,9 @@ export class MichiLearningAgent {
           batchY[i * 9 + a] = m.fixed;
         } else {
           let minVal = Number.POSITIVE_INFINITY;
-          for (let k = m.start; k < m.end; k++) {
-            const v = afterStates[k].draw ? 0.1 : 0.65 * b2MaxQ[validIdxMap[k]];
+          for (let k = 0; k < m.indices.length; k++) {
+            const ref = m.indices[k];
+            const v = ref < 0 ? 0.1 : 0.65 * b2MaxQ[ref];
             if (v < minVal) minVal = v;
           }
           batchY[i * 9 + a] = Math.max(-0.95, Math.min(0.65, minVal));
@@ -394,31 +400,81 @@ export class MichiLearningAgent {
       }
     }
 
-    // 4. Entrenamiento Mini-Batch Zero-Alloc en lotes equilibrados <= 1024
-    const lr = 0.007 / (1 + 0.12 * this.trainRounds);
-    const half = N > 1024 ? Math.ceil(N / 2) : N;
-    let trainStats: NetworkStats | null = null;
-    for (let off = 0; off < N; off += half) {
-      const chunk = Math.min(half, N - off);
-      this.engine.loadContinuousBatch(
-        batchX.subarray(off * 27, (off + chunk) * 27),
-        batchY.subarray(off * 9, (off + chunk) * 9),
-        chunk
-      );
-      trainStats = this.engine.trainMiniBatch(20, 32, lr, 1e-4);
+    const lr = 0.0085 / (1 + 0.1 * this.trainRounds);
+    return { batchX, batchY, sampleCount: N, lr };
+  }
+
+  trainEpisodes(episodes = 160): { evalStats: MichiEvalStats; trainStats: NetworkStats } {
+    const { batchX, batchY, sampleCount, lr } = this.prepareTrainingBatch(episodes);
+    this.engine.loadContinuousBatch(batchX, batchY, sampleCount);
+    const trainStats = this.engine.trainMiniBatch(18, 32, lr, 1e-4);
+
+    this.totalEpisodes += episodes;
+    this.trainRounds++;
+    const evalRes = this.evaluateVsRandom(40);
+    const tacRes = this.evaluateTacticalSkill();
+
+    return {
+      trainStats,
+      evalStats: {
+        episodes: this.totalEpisodes,
+        loss: trainStats.loss,
+        winRatePct: evalRes.winRatePct,
+        nonLossRatePct: evalRes.nonLossRatePct,
+        tacticalWinPct: tacRes.tacticalWinPct,
+        blockPct: tacRes.blockPct,
+      },
+    };
+  }
+
+  /**
+   * Entrenamiento asíncrono por bloques de épocas que cede el control al bucle de eventos
+   * tras cada micro-bloque (~18 ms) para evitar cualquier congelamiento en el navegador.
+   */
+  async trainEpisodesAsync(
+    episodes = 160,
+    onProgress?: (pct: number, phase: string) => void,
+    isCancelled?: () => boolean
+  ): Promise<{ evalStats: MichiEvalStats; trainStats: NetworkStats } | null> {
+    const yieldFrame = (): Promise<void> =>
+      new Promise((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
+
+    onProgress?.(10, 'Self-Play...');
+    await yieldFrame();
+    if (isCancelled?.()) return null;
+
+    const { batchX, batchY, sampleCount, lr } = this.prepareTrainingBatch(episodes);
+    this.engine.loadContinuousBatch(batchX, batchY, sampleCount);
+    onProgress?.(32, 'Mini-batches...');
+    await yieldFrame();
+    if (isCancelled?.()) return null;
+
+    const totalEpochs = 18;
+    const chunkEpochs = 3;
+    let trainStats: NetworkStats = this.engine.getStats();
+
+    for (let epDone = 0; epDone < totalEpochs; epDone += chunkEpochs) {
+      const stepEp = Math.min(chunkEpochs, totalEpochs - epDone);
+      trainStats = this.engine.trainMiniBatch(stepEp, 32, lr, 1e-4);
+      const pct = Math.round(35 + ((epDone + stepEp) / totalEpochs) * 55);
+      onProgress?.(pct, `Época ${epDone + stepEp}/${totalEpochs}`);
+      await yieldFrame();
+      if (isCancelled?.()) return null;
     }
 
     this.totalEpisodes += episodes;
     this.trainRounds++;
-    const evalRes = this.evaluateVsRandom(50);
+    const evalRes = this.evaluateVsRandom(40);
     const tacRes = this.evaluateTacticalSkill();
-    const finalStats = trainStats ?? this.engine.getStats();
+    onProgress?.(100, 'Listo');
 
     return {
-      trainStats: finalStats,
+      trainStats,
       evalStats: {
         episodes: this.totalEpisodes,
-        loss: finalStats.loss,
+        loss: trainStats.loss,
         winRatePct: evalRes.winRatePct,
         nonLossRatePct: evalRes.nonLossRatePct,
         tacticalWinPct: tacRes.tacticalWinPct,

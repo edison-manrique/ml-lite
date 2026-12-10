@@ -24,11 +24,6 @@ import {
   type RpsMove,
   type TrackId,
 } from '../../engine/gamesRl';
-import {
-  MicroQaAgent,
-  type BpeMergeRule,
-  type QaPrediction,
-} from '../../engine/microLlm';
 import { updateTelemetrySnapshot } from '../../state/engineStore';
 import { LossChart, type LossPoint } from '../MetricsChart/LossChart';
 import styles from '../../styles/GamesLab.module.css';
@@ -37,7 +32,7 @@ interface GamesLabProps {
   engine: ArenaAIEngine;
 }
 
-type GameMode = 'michi' | 'rps' | 'racing' | 'micro_llm';
+type GameMode = 'michi' | 'rps' | 'racing';
 
 const SENSOR_NAMES = [
   'Izq -72°',
@@ -49,13 +44,6 @@ const SENSOR_NAMES = [
   'Der +72°',
 ];
 
-const QUICK_QA_PROMPTS = [
-  '¿Quién eres y qué motor usas?',
-  '¿Cómo evitas fugas en el Scratchpad?',
-  '¿Para qué sirve Ensemble-SINDy?',
-  '¿Cómo maneja en cualquier pista?',
-];
-
 export const GamesLab: Component<GamesLabProps> = (props) => {
   const [gameMode, setGameMode] = createSignal<GameMode>('michi');
 
@@ -63,7 +51,6 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
   const michiAgent = new MichiLearningAgent(props.engine);
   const rpsAgent = new RpsLearningAgent(props.engine);
   const trackAgent = new TrackDrivingAgent(props.engine);
-  const qaAgent = new MicroQaAgent(props.engine);
 
   // =========================================================================
   // 1. ESTADO MICHI
@@ -83,6 +70,8 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
   const [michiHistory, setMichiHistory] = createSignal<LossPoint[]>([]);
   const [michiScore, setMichiScore] = createSignal({ human: 0, ai: 0, draw: 0 });
   const [michiBusy, setMichiBusy] = createSignal(false);
+  const [michiTrainLabel, setMichiTrainLabel] = createSignal('Entrenando...');
+  let michiCancelToken = 0;
 
   const michiResult = createMemo(() => checkMichiState(michiBoard()));
 
@@ -102,6 +91,8 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
   };
 
   const initMichiMode = (): void => {
+    michiCancelToken++;
+    setMichiBusy(false);
     const st = michiAgent.resetModel(91);
     setMichiEval(st);
     setMichiHistory([{ step: 0, loss: st.nonLossRatePct }]);
@@ -110,22 +101,30 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
     resetMichiBoard(false);
   };
 
-  const handleMichiTrain = (episodes: number): void => {
+  const handleMichiTrain = async (episodes: number): Promise<void> => {
+    if (michiBusy()) return;
+    const runToken = ++michiCancelToken;
     setMichiBusy(true);
-    queueMicrotask(() => {
-      try {
-        const res = michiAgent.trainEpisodes(episodes);
-        setMichiEval(res.evalStats);
-        setMichiHistory((prev) => [
-          ...prev.slice(-40),
-          { step: res.evalStats.episodes, loss: res.evalStats.nonLossRatePct },
-        ]);
-        updateTelemetrySnapshot(res.trainStats.telemetry);
-        refreshMichiQ(michiBoard());
-      } finally {
+    setMichiTrainLabel('Entrenando 0%...');
+    try {
+      const res = await michiAgent.trainEpisodesAsync(
+        episodes,
+        (pct) => setMichiTrainLabel(`Entrenando ${pct}%...`),
+        () => runToken !== michiCancelToken || gameMode() !== 'michi'
+      );
+      if (!res || runToken !== michiCancelToken) return;
+      setMichiEval(res.evalStats);
+      setMichiHistory((prev) => [
+        ...prev.slice(-40),
+        { step: res.evalStats.episodes, loss: res.evalStats.nonLossRatePct },
+      ]);
+      updateTelemetrySnapshot(res.trainStats.telemetry);
+      refreshMichiQ(michiBoard());
+    } finally {
+      if (runToken === michiCancelToken) {
         setMichiBusy(false);
       }
-    });
+    }
   };
 
   const handleMichiCellClick = (idx: number): void => {
@@ -335,86 +334,6 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
     setDriveRunning(true);
   };
 
-  // =========================================================================
-  // 4. ESTADO MICRO-IA (TOKENIZADOR BPE + Q&A NEURONAL WASM)
-  // =========================================================================
-  const [qaPrompt, setQaPrompt] = createSignal<string>('¿Cómo evitas fugas de memoria en arena.ts?');
-  const [qaPrediction, setQaPrediction] = createSignal<QaPrediction | null>(null);
-  const [qaStatus, setQaStatus] = createSignal(qaAgent.getStatus());
-  const [qaTopMerges, setQaTopMerges] = createSignal<BpeMergeRule[]>([]);
-  const [qaHistory, setQaHistory] = createSignal<LossPoint[]>([]);
-  const [newQaTopic, setNewQaTopic] = createSignal('');
-  const [newQaQuestion, setNewQaQuestion] = createSignal('');
-  const [newQaAnswer, setNewQaAnswer] = createSignal('');
-  const [qaFeedback, setQaFeedback] = createSignal('');
-  const [qaCorpusVer, setQaCorpusVer] = createSignal(0);
-
-  const qaCorpusList = createMemo(() => {
-    qaCorpusVer();
-    return qaAgent.getCorpus();
-  });
-
-  const initMicroLlmMode = (): void => {
-    qaAgent.resetAll();
-    setQaTopMerges([]);
-    setQaStatus(qaAgent.getStatus());
-    setQaPrediction(qaAgent.ask(untrack(qaPrompt)));
-    setQaHistory([]);
-    setQaFeedback('');
-    setQaCorpusVer((v) => v + 1);
-    updateTelemetrySnapshot(props.engine.getTelemetry());
-  };
-
-  const handleLearnBpe = (): void => {
-    const res = qaAgent.learnTokenizer(88);
-    setQaTopMerges(res.topMerges);
-    setQaStatus(qaAgent.getStatus());
-    setQaPrediction(qaAgent.ask(qaPrompt()));
-    setQaFeedback(`Tokenizador entrenado: ${res.mergeCount} reglas BPE (${res.vocabSize} tokens).`);
-  };
-
-  const handleTrainQa = (): void => {
-    if (!qaAgent.getStatus().tokenizerReady) {
-      const bpe = qaAgent.learnTokenizer(88);
-      setQaTopMerges(bpe.topMerges);
-    }
-    const st = qaAgent.trainQaModel(50);
-    setQaStatus(qaAgent.getStatus());
-    setQaPrediction(qaAgent.ask(qaPrompt()));
-    setQaHistory((prev) => [
-      ...prev.slice(-24),
-      { step: prev.length + 1, loss: Number(st.loss.toFixed(4)) },
-    ]);
-    setQaFeedback(
-      `Red Q&A entrenada en WASM: precisión ${(st.accuracy * 100).toFixed(0)}% (Loss ${st.loss.toFixed(3)}).`
-    );
-    updateTelemetrySnapshot(st.telemetry);
-  };
-
-  const handleAskQa = (overridePrompt?: string): void => {
-    const q = (overridePrompt ?? qaPrompt()).trim();
-    if (!q) return;
-    if (overridePrompt) setQaPrompt(overridePrompt);
-    const pred = qaAgent.ask(q);
-    setQaPrediction(pred);
-    updateTelemetrySnapshot(props.engine.getTelemetry());
-  };
-
-  const handleAddCustomQa = (e: Event): void => {
-    e.preventDefault();
-    const ok = qaAgent.addCustomQa(newQaQuestion(), newQaAnswer(), newQaTopic());
-    if (!ok) {
-      setQaFeedback('Completa pregunta y respuesta para añadir un nuevo par al corpus.');
-      return;
-    }
-    setNewQaTopic('');
-    setNewQaQuestion('');
-    setNewQaAnswer('');
-    setQaCorpusVer((v) => v + 1);
-    setQaStatus(qaAgent.getStatus());
-    setQaFeedback('Nuevo ejemplo añadido. Pulsa «1. Aprender BPE» y «2. Entrenar Red Q&A» para asimilarlo.');
-  };
-
   // Inicializar modelo correspondiente en WASM únicamente cuando cambia la pestaña activa
   createEffect(() => {
     const mode = gameMode();
@@ -423,10 +342,8 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
         initMichiMode();
       } else if (mode === 'rps') {
         initRpsMode();
-      } else if (mode === 'racing') {
-        initRacingMode();
       } else {
-        initMicroLlmMode();
+        initRacingMode();
       }
     });
   });
@@ -551,15 +468,6 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
           >
             3. Piloto Universal LiDAR
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={gameMode() === 'micro_llm'}
-            class={`${styles.segBtn} ${gameMode() === 'micro_llm' ? styles.segBtnActive : ''}`}
-            onClick={() => setGameMode('micro_llm')}
-          >
-            4. Micro-IA (BPE + Q&A)
-          </button>
         </div>
 
         <Show when={gameMode() === 'michi'}>
@@ -573,9 +481,9 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
               type="button"
               class={styles.btnPrimary}
               disabled={michiBusy()}
-              onClick={() => handleMichiTrain(160)}
+              onClick={() => void handleMichiTrain(160)}
             >
-              {michiBusy() ? 'Entrenando...' : 'Entrenar Self-Play (+160)'}
+              {michiBusy() ? michiTrainLabel() : 'Entrenar Self-Play (+160)'}
             </button>
             <button type="button" class={styles.btnSecondary} onClick={initMichiMode}>
               Reiniciar Red
@@ -618,30 +526,6 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
             </button>
             <button type="button" class={styles.btnSecondary} onClick={initRacingMode}>
               Reiniciar Piloto
-            </button>
-          </div>
-        </Show>
-
-        <Show when={gameMode() === 'micro_llm'}>
-          <div class={styles.toolbarRight}>
-            <div class={styles.inlineMetrics}>
-              <span class="tabular">
-                Vocab BPE: {qaStatus().vocabSize} · Reglas: {qaStatus().mergeCount}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span class="tabular">
-                Precisión:{' '}
-                {qaStatus().modelReady ? `${(qaStatus().accuracy * 100).toFixed(0)}%` : '—'}
-              </span>
-            </div>
-            <button type="button" class={styles.btnSecondary} onClick={handleLearnBpe}>
-              1. Aprender BPE
-            </button>
-            <button type="button" class={styles.btnPrimary} onClick={handleTrainQa}>
-              2. Entrenar Red Q&A
-            </button>
-            <button type="button" class={styles.btnSecondary} onClick={initMicroLlmMode}>
-              Reiniciar Micro-IA
             </button>
           </div>
         </Show>
@@ -1141,211 +1025,6 @@ export const GamesLab: Component<GamesLabProps> = (props) => {
             <LossChart
               history={raceHistory()}
               label="Avance Zero-Shot en Pista Inédita (%) por Episodios"
-            />
-          </div>
-        </div>
-      </Show>
-
-      {/* ================================================================= */}
-      {/* MODO 4: MICRO-IA (TOKENIZADOR BPE + Q&A NEURONAL WASM)            */}
-      {/* ================================================================= */}
-      <Show when={gameMode() === 'micro_llm'}>
-        <div class={styles.twoCol}>
-          <div class={styles.card}>
-            <div class={styles.cardHeader}>
-              <div>
-                <h2 class={styles.cardTitle}>Micro-IA: Tokenizador BPE + Respuestas en WASM</h2>
-                <p class={styles.cardDesc}>
-                  1) Aprende fusiones de subpalabras (Byte-Pair Encoding) del corpus; 2) Entrena la
-                  red neuronal [64→96→48→{qaStatus().qaCount}] para responder preguntas simples y
-                  paráfrasis inéditas.
-                </p>
-              </div>
-            </div>
-
-            <form
-              class={styles.qaPromptForm}
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleAskQa();
-              }}
-            >
-              <input
-                type="text"
-                class={styles.qaInput}
-                value={qaPrompt()}
-                onInput={(e) => {
-                  const v = e.currentTarget.value;
-                  setQaPrompt(v);
-                  setQaPrediction(qaAgent.ask(v));
-                }}
-                placeholder="Escribe una pregunta simple en español..."
-                aria-label="Pregunta para la Micro-IA"
-              />
-              <button type="submit" class={styles.btnPrimary}>
-                Preguntar
-              </button>
-            </form>
-
-            <div class={styles.qaQuickGrid}>
-              <For each={QUICK_QA_PROMPTS}>
-                {(qp) => (
-                  <button
-                    type="button"
-                    class={styles.qaQuickBtn}
-                    onClick={() => handleAskQa(qp)}
-                  >
-                    {qp}
-                  </button>
-                )}
-              </For>
-            </div>
-
-            <Show when={qaPrediction()}>
-              {(pred) => (
-                <>
-                  <div class={styles.qaAnswerBox}>
-                    <div class={styles.qaAnswerHead}>
-                      <span class={styles.qaTopicTag}>{pred().topic}</span>
-                      <span class={`${styles.qaConfidence} tabular`}>
-                        Confianza WASM: {(pred().confidence * 100).toFixed(1)}%
-                      </span>
-                    </div>
-                    <p class={styles.qaAnswerText}>{pred().answer}</p>
-                    <div class={styles.qaAltRow}>
-                      <span>Alternativas:</span>
-                      <For each={pred().alternatives}>
-                        {(alt) => (
-                          <span class="tabular">
-                            {alt.topic} ({(alt.confidence * 100).toFixed(0)}%)
-                          </span>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-
-                  <div class={styles.tokenSection}>
-                    <div class={styles.qaAnswerHead}>
-                      <span class={styles.statLbl}>
-                        Tokenización BPE en vivo ({pred().tokenization.tokens.length} tokens ·
-                        compresión {pred().tokenization.compressionRatio.toFixed(2)}×)
-                      </span>
-                    </div>
-                    <div class={styles.tokenStream}>
-                      <For each={pred().tokenization.tokens}>
-                        {(tok, idx) => (
-                          <span class={styles.tokenBox}>
-                            <span>{tok}</span>
-                            <span class={`${styles.tokenId} tabular`}>
-                              #{pred().tokenization.ids[idx()]}
-                            </span>
-                          </span>
-                        )}
-                      </For>
-                    </div>
-                  </div>
-                </>
-              )}
-            </Show>
-
-            <Show when={qaTopMerges().length > 0}>
-              <div class={styles.tokenSection}>
-                <span class={styles.statLbl}>
-                  Primeras fusiones BPE aprendidas (par más frecuente → subpalabra):
-                </span>
-                <div class={styles.mergeGrid}>
-                  <For each={qaTopMerges()}>
-                    {(m) => (
-                      <div class={styles.mergeItem}>
-                        <span>
-                          {m.left}+{m.right}→{m.merged}
-                        </span>
-                        <span class="tabular">×{m.freq}</span>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </div>
-            </Show>
-          </div>
-
-          <div class={styles.card}>
-            <div class={styles.cardHeader}>
-              <div>
-                <h2 class={styles.cardTitle}>Corpus, Vocabulario BPE y Enseñanza</h2>
-                <p class={styles.cardDesc}>
-                  {qaFeedback() ||
-                    'Entrena el tokenizador y añade tus propios pares pregunta/respuesta para ampliar la Micro-IA.'}
-                </p>
-              </div>
-            </div>
-
-            <div class={styles.statGrid}>
-              <div class={styles.statItem}>
-                <span class={styles.statLbl}>Vocabulario BPE</span>
-                <div class={`${styles.statNum} tabular`}>{qaStatus().vocabSize} tokens</div>
-              </div>
-              <div class={styles.statItem}>
-                <span class={styles.statLbl}>Temas / Intenciones</span>
-                <div class={`${styles.statNum} tabular`}>{qaStatus().qaCount} Q&A</div>
-              </div>
-              <div class={styles.statItem}>
-                <span class={styles.statLbl}>Pérdida / Precisión</span>
-                <div class={`${styles.statNum} tabular`}>
-                  {qaStatus().modelReady
-                    ? `${qaStatus().loss.toFixed(3)} · ${(qaStatus().accuracy * 100).toFixed(0)}%`
-                    : 'Sin entrenar'}
-                </div>
-              </div>
-            </div>
-
-            <form class={styles.qaTeachForm} onSubmit={handleAddCustomQa}>
-              <input
-                type="text"
-                class={styles.qaInput}
-                value={newQaTopic()}
-                onInput={(e) => setNewQaTopic(e.currentTarget.value)}
-                placeholder="Tema corto (ej. Horario)"
-                aria-label="Tema de la nueva pregunta"
-              />
-              <input
-                type="text"
-                class={styles.qaInput}
-                value={newQaQuestion()}
-                onInput={(e) => setNewQaQuestion(e.currentTarget.value)}
-                placeholder="Pregunta ejemplo..."
-                aria-label="Pregunta de ejemplo"
-              />
-              <input
-                type="text"
-                class={`${styles.qaInput} ${styles.qaTeachFull}`}
-                value={newQaAnswer()}
-                onInput={(e) => setNewQaAnswer(e.currentTarget.value)}
-                placeholder="Respuesta que debe entregar la Micro-IA..."
-                aria-label="Respuesta esperada"
-              />
-              <button type="submit" class={`${styles.btnSecondary} ${styles.qaTeachFull}`}>
-                Añadir par Q&A al corpus local
-              </button>
-            </form>
-
-            <div class={styles.qaCorpusList}>
-              <For each={qaCorpusList()}>
-                {(item) => (
-                  <div class={styles.qaCorpusItem}>
-                    <div class={styles.qaCorpusTop}>
-                      <span>{item.topic}</span>
-                      <span class="tabular">{item.prompts.length} ej.</span>
-                    </div>
-                    <div class={styles.qaCorpusPrompt}>{item.prompts.join(' · ')}</div>
-                  </div>
-                )}
-              </For>
-            </div>
-
-            <LossChart
-              history={qaHistory()}
-              label="Pérdida Cross-Entropy de la Red Q&A por ronda de entrenamiento"
             />
           </div>
         </div>

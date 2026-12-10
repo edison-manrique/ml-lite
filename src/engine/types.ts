@@ -123,6 +123,19 @@ export interface SindyDiscoveryResult {
   telemetry: ArenaTelemetry;
 }
 
+export interface WasmModelSnapshot {
+  topology: number[];
+  activation: ActivationKind;
+  task: TaskKind;
+  step: number;
+  loss: number;
+  accuracy: number;
+  layers: Array<{
+    weights: number[];
+    biases: number[];
+  }>;
+}
+
 export interface WasmEngineExports extends WebAssembly.Exports {
   memory: WebAssembly.Memory;
   initArena(): void;
@@ -174,6 +187,14 @@ export interface WasmEngineExports extends WebAssembly.Exports {
   getTotalParams(): number;
   getLastLoss(): number;
   getLastAccuracy(): number;
+  getLayerCount(): number;
+  getTaskKind(): number;
+  getLayerInDim(layerIdx: number): number;
+  getLayerOutDim(layerIdx: number): number;
+  getLayerActKind(layerIdx: number): number;
+  getLayerWPtr(layerIdx: number): number;
+  getLayerBPtr(layerIdx: number): number;
+  restoreTrainingStats(step: number, loss: number, accuracy: number): void;
   computeLibrarySize(dim: number, polyOrder: number, includeTrig: boolean): number;
   fitSindyModel(
     samples: number,

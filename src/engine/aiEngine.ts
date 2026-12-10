@@ -10,6 +10,7 @@ import {
   type SindyDiscoveryResult,
   type SuiteBenchmarkItem,
   TaskKind,
+  type WasmModelSnapshot,
 } from './types';
 import { loadWasmEngine, type WasmInstanceHandle } from './wasmLoader';
 
@@ -184,6 +185,77 @@ export class ArenaAIEngine {
       totalParams: exports.getTotalParams(),
       telemetry: this.getTelemetry(),
     };
+  }
+
+  exportModelSnapshot(): WasmModelSnapshot | null {
+    const { exports } = this.handle;
+    const numLayers = exports.getLayerCount();
+    if (numLayers <= 0) return null;
+
+    const f32 = this.handle.f32View();
+    const topology: number[] = [exports.getLayerInDim(0)];
+    const hiddenAct =
+      numLayers > 1 ? (exports.getLayerActKind(0) as ActivationKind) : ActivationKind.Linear;
+    const layers: Array<{ weights: number[]; biases: number[] }> = [];
+
+    for (let l = 0; l < numLayers; l++) {
+      const inD = exports.getLayerInDim(l);
+      const outD = exports.getLayerOutDim(l);
+      topology.push(outD);
+      const wIdx = exports.getLayerWPtr(l) >>> 2;
+      const bIdx = exports.getLayerBPtr(l) >>> 2;
+      const wSlice = f32.subarray(wIdx, wIdx + inD * outD);
+      const bSlice = f32.subarray(bIdx, bIdx + outD);
+      layers.push({
+        weights: Array.from(wSlice),
+        biases: Array.from(bSlice),
+      });
+    }
+
+    return {
+      topology,
+      activation: hiddenAct,
+      task: exports.getTaskKind() as TaskKind,
+      step: exports.getStepCount(),
+      loss: exports.getLastLoss(),
+      accuracy: exports.getLastAccuracy(),
+      layers,
+    };
+  }
+
+  importModelSnapshot(snapshot: WasmModelSnapshot): NetworkStats {
+    if (!snapshot || !Array.isArray(snapshot.topology) || snapshot.topology.length < 2) {
+      throw new Error('Snapshot de modelo WASM inválido');
+    }
+    const numLayers = snapshot.topology.length - 1;
+    if (!Array.isArray(snapshot.layers) || snapshot.layers.length !== numLayers) {
+      throw new Error('Cantidad de capas incompatible en snapshot');
+    }
+
+    this.buildModel(snapshot.topology, snapshot.activation, snapshot.task, 42);
+    const { exports } = this.handle;
+    const f32 = this.handle.f32View();
+
+    for (let l = 0; l < numLayers; l++) {
+      const inD = exports.getLayerInDim(l);
+      const outD = exports.getLayerOutDim(l);
+      const expectedW = inD * outD;
+      const layerData = snapshot.layers[l];
+      if (
+        !layerData ||
+        layerData.weights.length !== expectedW ||
+        layerData.biases.length !== outD
+      ) {
+        throw new Error(`Dimensiones inválidas en capa ${l + 1}`);
+      }
+      const wIdx = exports.getLayerWPtr(l) >>> 2;
+      const bIdx = exports.getLayerBPtr(l) >>> 2;
+      f32.set(layerData.weights, wIdx);
+      f32.set(layerData.biases, bIdx);
+    }
+
+    exports.restoreTrainingStats(snapshot.step ?? 0, snapshot.loss ?? 0, snapshot.accuracy ?? 0);
+    return this.getStats();
   }
 
   runZeroAllocBenchmark(iterations: number, batchSize: number, learningRate: number): BenchmarkReport {

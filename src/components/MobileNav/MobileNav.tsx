@@ -12,6 +12,7 @@ const MOBILE_TABS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
   { id: 'logistics', label: 'Logística' },
   { id: 'scientific', label: 'SINDy' },
   { id: 'games', label: 'Juegos' },
+  { id: 'microllm', label: 'Micro-IA' },
   { id: 'classification', label: 'Clasif.' },
   { id: 'regression', label: 'Regresión' },
   { id: 'autoencoder', label: 'Autoenc.' },
@@ -40,6 +41,13 @@ const TabIcon: Component<{ id: ActiveTab }> = (props) => {
         <svg class={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
           <rect x="3" y="6" width="18" height="12" rx="4" />
           <path d="M8 12h4M10 10v4M15.5 11h.01M17.5 13h.01" />
+        </svg>
+      );
+    case 'microllm':
+      return (
+        <svg class={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+          <path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 4V6z" />
+          <path d="M8 9h8M8 13h5" />
         </svg>
       );
     case 'classification':

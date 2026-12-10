@@ -6,6 +6,7 @@ export type ActiveTab =
   | 'logistics'
   | 'scientific'
   | 'games'
+  | 'microllm'
   | 'classification'
   | 'regression'
   | 'autoencoder'

@@ -33,14 +33,20 @@ Motor de redes neuronales en **AssemblyScript** compilado a **WebAssembly** con 
 2. **Predicción de Demanda 7d y Punto de Reorden (ROP)**: estima demanda semanal, ROP y cantidad exacta de compra por SKU, con importación de inventario real, conteo de SKUs bajo riesgo y exportación de órdenes de reposición CSV.
 3. **Auditoría de Báscula y Picking (Detección de Anomalías)**: Autoencoder `[5 → 10 → 2 → 10 → 5]` entrenado solo con lecturas nominales para auditar lotes reales CSV de muelle/báscula y exportar el reporte MSE.
 
-### 2. Juegos, Conducción Universal y Micro-IA (`GamesLab`)
-- Cuatro entornos interactivos donde el motor WASM aprende desde cero mediante mini-batches y *Experience Replay* sin asignar memoria fuera de la Arena:
-  1. **Michi (Tic-Tac-Toe)**: Red **Q-Network `[27 → 96 → 64 → 9]`** (`SiLU`) con aumento rotacional $D_4$, *Replay Priorizado* y respaldo Bellman Minimax-TD ($\gamma = 0.65$), priorizando el remate inmediato (+1.00) sobre defender.
+### 2. Juegos y Conducción Universal (`GamesLab`)
+- Tres entornos interactivos donde el motor WASM aprende desde cero mediante mini-batches y *Experience Replay* sin asignar memoria fuera de la Arena:
+  1. **Michi (Tic-Tac-Toe)**: Red **Q-Network `[27 → 96 → 64 → 9]`** (`SiLU`) con aumento rotacional $D_4$, deduplicación de estados posteriores, respaldo Bellman Minimax-TD ($\gamma = 0.65$) y entrenamiento **asíncrono por bloques** para no congelar la interfaz mientras prioriza el remate inmediato (+1.00) sobre defender.
   2. **Piedra, Papel o Tijera**: Predictor secuencial **`[12 → 24 → 16 → 3]`** que observa el historial reciente para anticipar y contraatacar al jugador humano o bots con patrones (*Cíclico*, *Win-Stay Lose-Shift*, *Sesgado*).
   3. **Piloto Universal LiDAR en Pistas Aleatorias**: Agente **`[8 → 40 → 24 → 2]`** conectado a **7 haces LiDAR egocéntricos** y velocidad, entrenado con circuitos aleatorios procedurales y aumento espejo izquierda/derecha para generalizar *Zero-Shot* a cualquier pista nueva sin reentrenar.
-  4. **Micro-IA (Tokenizador BPE + Q&A WASM)**: Tokenizador *Byte-Pair Encoding* (`MicroBpeTokenizer`) que aprende fusiones de subpalabras del corpus y clasificador neuronal **`[64 → 96 → 48 → N]`** en WebAssembly capaz de responder preguntas y paráfrasis inéditas o asimilar nuevos pares pregunta/respuesta añadidos por el usuario.
 
-### 3. Científico ML y Almacén — Ensemble-SINDy (`SindyLab`)
+### 3. Micro-IA Tokenizada BPE + Q&A (`MicroLlmLab`)
+- Página dedicada para entrenar un micro-modelo conversacional local en WebAssembly (`[64 → 96 → 48 → N]`):
+  - **Tokenización BPE (*Byte-Pair Encoding*)**: aprende fusiones de subpalabras en vivo, muestra los IDs tokenizados de cada pregunta y su ratio de compresión.
+  - **Cargar Lista de Entrenamiento**: importación de listas **CSV / TSV / TXT / JSON** (con plantillas descargables y modo reemplazo o combinación), además de corpus preconfigurados (*Sistema ArenaWASM* y *Soporte de Almacén*).
+  - **Descargar y Cargar Modelo Completo (`.json`)**: exporta e importa directamente los pesos/sesgos WASM, vocabulario y fusiones BPE junto con el corpus aprendido para reutilizar modelos sin reentrenar.
+  - **Lista de Conocimiento y Aprendizaje**: panel buscable que indica por cada tema su estado (*Aprendido* / *Pendiente*), **qué sabe** exactamente y preguntas clicables de **qué le puedes preguntar**, permitiendo añadir nuevas variaciones o enseñar temas nuevos.
+
+### 4. Científico ML y Almacén — Ensemble-SINDy (`SindyLab`)
 - Descubrimiento simbólico de dinámicas reales de almacén, sistemas clásicos o **series temporales importadas por CSV** (con probabilidades de inclusión $P(\text{incl.})$ para eliminar espurios con hasta **20% de ruido**, plantilla descargable, curvas RK4 a CSV y ecuaciones en JSON):
   - **Almacén y Logística**:
     - **Efecto Látigo (Stock vs Reposición)** (`S, R`, acoplamiento no lineal $-0.28\cdot S\cdot R$)
@@ -49,10 +55,10 @@ Motor de redes neuronales en **AssemblyScript** compilado a **WebAssembly** con 
   - **Científico Clásico**:
     - **Oscilador Armónico Amortiguado**, **Lotka–Volterra**, **Van der Pol** (orden 3) y **Atractor Caótico de Lorenz** (3D)
 
-### 4. Benchmark de Rendimiento y Zero-Alloc (`BenchmarkLab`)
+### 5. Benchmark de Rendimiento y Zero-Alloc (`BenchmarkLab`)
 - Suite interactiva con medición real (`performance.now()`) en intensidades `1×`, `2×` y `4×` para medir de forma global o individual los 5 núcleos WASM: **MLP Full-Batch**, **Slotting Logístico Mini-Batch**, **Auditoría Autoencoder**, **Frontera 2D por Bloques (44×44)** y **SINDy 3D STLSQ + RK4**, auditando en vivo `0 B` fugados en Arena Persistente y Scratchpad.
 
-### 5. Laboratorios de Redes Neuronales
+### 6. Laboratorios de Redes Neuronales
 - **Clasificación No Lineal 2D**: fronteras de decisión en tiempo real (Espiral Doble, XOR, Anillos Concéntricos) renderizadas desde WASM.
 - **Regresión Continua**: aproximación de señales (`Onda Armónica`, `Escalón Suavizado`, `Oscilación Amortiguada`).
 - **Autoencoder 8D → 2D → 8D**: proyección latente 2D y verificación de reconstrucción sin fugas de memoria.

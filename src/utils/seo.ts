@@ -16,6 +16,11 @@ const TAB_SEO: Record<ActiveTab, { title: string; description: string }> = {
     description:
       'Entrena redes neuronales en tiempo real para jugar Michi, Piedra-Papel-Tijera y conducir en circuito con sensores LiDAR en WASM.',
   },
+  microllm: {
+    title: 'ArenaWASM – Micro-IA Tokenizada BPE y Base de Conocimiento WASM',
+    description:
+      'Entrena un tokenizador Byte-Pair Encoding y red Q&A en WebAssembly, importa listas CSV/JSON, exporta/carga modelos entrenados e inspecciona el conocimiento aprendido.',
+  },
   classification: {
     title: 'ArenaWASM – Clasificación No Lineal 2D en WebAssembly',
     description:

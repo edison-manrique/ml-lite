@@ -6,6 +6,7 @@ import { BenchmarkLab } from './components/Examples/BenchmarkLab';
 import { ClassificationLab } from './components/Examples/ClassificationLab';
 import { GamesLab } from './components/Examples/GamesLab';
 import { LogisticsLab } from './components/Examples/LogisticsLab';
+import { MicroLlmLab } from './components/Examples/MicroLlmLab';
 import { RegressionLab } from './components/Examples/RegressionLab';
 import { SindyLab } from './components/Examples/SindyLab';
 import { Header } from './components/Header/Header';
@@ -100,6 +101,9 @@ export const App: Component = () => {
               </Match>
               <Match when={activeTab() === 'games'}>
                 <GamesLab engine={engine()} />
+              </Match>
+              <Match when={activeTab() === 'microllm'}>
+                <MicroLlmLab engine={engine()} />
               </Match>
               <Match when={activeTab() === 'benchmark'}>
                 <BenchmarkLab engine={engine()} />

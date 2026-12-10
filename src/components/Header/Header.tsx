@@ -11,6 +11,7 @@ const NAV_ITEMS: ReadonlyArray<{ id: ActiveTab; label: string }> = [
   { id: 'logistics', label: 'Logística' },
   { id: 'scientific', label: 'SINDy' },
   { id: 'games', label: 'Juegos IA' },
+  { id: 'microllm', label: 'Micro-IA' },
   { id: 'benchmark', label: 'Benchmark' },
   { id: 'classification', label: 'Clasificación' },
   { id: 'regression', label: 'Regresión' },

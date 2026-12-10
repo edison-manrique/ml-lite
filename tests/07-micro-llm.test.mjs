@@ -258,3 +258,80 @@ test('07 · Micro-IA WASM [64→96→48→N]: aprende tokenización BPE y respon
   assert.equal(customBest, extended.length - 1);
   assert.equal(engine.getTelemetry().scratchUsedBytes, 0);
 });
+
+test('07 · Micro-IA WASM: exportar e importar pesos y sesgos restaura inferencia exacta con 0 B scratch', async () => {
+  const engine = await createWasmEngine();
+  const bpe = new MicroBpe();
+  bpe.fit(CORPUS.flatMap((c) => [...c.prompts, c.answer]), 88);
+
+  const xs = [];
+  const ys = [];
+  CORPUS.forEach((c, ci) => {
+    for (const p of c.prompts) {
+      xs.push(encode64(bpe, p));
+      ys.push(ci);
+    }
+  });
+
+  const inArr = new Float32Array(xs.length * 64);
+  const lblArr = new Int32Array(xs.length);
+  xs.forEach((v, i) => {
+    inArr.set(v, i * 64);
+    lblArr[i] = ys[i];
+  });
+
+  engine.buildModel([64, 96, 48, CORPUS.length], ActivationKind.SiLU, TaskKind.Classification, 202);
+  engine.loadClassificationBatch(inArr, lblArr, xs.length);
+  const trained = engine.trainMiniBatch(42, 16, 0.018, 1e-4);
+  assert.equal(trained.telemetry.scratchUsedBytes, 0);
+
+  const probe = encode64(bpe, 'como evitas fugas de memoria sin garbage collector');
+  const expectedProbs = new Float32Array(engine.predictBatch(probe, 1, CORPUS.length));
+
+  // Exportar snapshot directamente desde punteros WASM
+  const { exports } = engine;
+  const numLayers = exports.getLayerCount();
+  assert.equal(numLayers, 3);
+  const topology = [exports.getLayerInDim(0)];
+  const layers = [];
+  const f32Before = engine.f32();
+  for (let l = 0; l < numLayers; l++) {
+    const inD = exports.getLayerInDim(l);
+    const outD = exports.getLayerOutDim(l);
+    topology.push(outD);
+    const wPtr = exports.getLayerWPtr(l) >>> 2;
+    const bPtr = exports.getLayerBPtr(l) >>> 2;
+    layers.push({
+      weights: Array.from(f32Before.subarray(wPtr, wPtr + inD * outD)),
+      biases: Array.from(f32Before.subarray(bPtr, bPtr + outD)),
+    });
+  }
+  const savedStep = exports.getStepCount();
+  const savedLoss = exports.getLastLoss();
+  const savedAcc = exports.getLastAccuracy();
+
+  // Sobrescribir la instancia con otra red completamente distinta para demostrar restauración real
+  engine.buildModel([2, 8, 2], ActivationKind.Tanh, TaskKind.Classification, 999);
+  assert.equal(exports.getLayerCount(), 2);
+
+  // Restaurar topología, pesos, sesgos y estadísticas en WASM
+  engine.buildModel(topology, ActivationKind.SiLU, exports.getTaskKind(), 42);
+  const f32After = engine.f32();
+  for (let l = 0; l < layers.length; l++) {
+    f32After.set(layers[l].weights, exports.getLayerWPtr(l) >>> 2);
+    f32After.set(layers[l].biases, exports.getLayerBPtr(l) >>> 2);
+  }
+  exports.restoreTrainingStats(savedStep, savedLoss, savedAcc);
+
+  assert.equal(exports.getStepCount(), savedStep);
+  assert.ok(Math.abs(exports.getLastLoss() - savedLoss) < 1e-6);
+  const restoredProbs = engine.predictBatch(probe, 1, CORPUS.length);
+  for (let i = 0; i < CORPUS.length; i++) {
+    assert.ok(
+      Math.abs(restoredProbs[i] - expectedProbs[i]) < 1e-6,
+      `Desviación en clase ${i} tras importar modelo: ${restoredProbs[i]} vs ${expectedProbs[i]}`
+    );
+  }
+  assert.equal(engine.getTelemetry().scratchUsedBytes, 0);
+});
+

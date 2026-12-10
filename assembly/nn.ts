@@ -684,3 +684,43 @@ export function getLastLoss(): f32 {
 export function getLastAccuracy(): f32 {
   return lastAccuracy;
 }
+
+export function getLayerCount(): i32 {
+  return numLayers;
+}
+
+export function getTaskKind(): i32 {
+  return currentTask;
+}
+
+export function getLayerInDim(layerIdx: i32): i32 {
+  if (layerIdx < 0 || layerIdx >= numLayers) return 0;
+  return getI32(LAYER_IN_DIM_PTR, layerIdx);
+}
+
+export function getLayerOutDim(layerIdx: i32): i32 {
+  if (layerIdx < 0 || layerIdx >= numLayers) return 0;
+  return getI32(LAYER_OUT_DIM_PTR, layerIdx);
+}
+
+export function getLayerActKind(layerIdx: i32): i32 {
+  if (layerIdx < 0 || layerIdx >= numLayers) return 0;
+  return getI32(LAYER_ACT_KIND_PTR, layerIdx);
+}
+
+export function getLayerWPtr(layerIdx: i32): usize {
+  if (layerIdx < 0 || layerIdx >= numLayers) return 0;
+  return getPtr(LAYER_W_PTR, layerIdx);
+}
+
+export function getLayerBPtr(layerIdx: i32): usize {
+  if (layerIdx < 0 || layerIdx >= numLayers) return 0;
+  return getPtr(LAYER_B_PTR, layerIdx);
+}
+
+export function restoreTrainingStats(step: i32, loss: f32, accuracy: f32): void {
+  stepCount = step >= 0 ? step : 0;
+  lastLoss = loss;
+  lastAccuracy = accuracy;
+}
+
