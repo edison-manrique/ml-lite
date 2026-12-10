@@ -1,0 +1,317 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.twoCol {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.cardTitle {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.cardSub {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.headStats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.patternList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.patternBtn {
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--ink-secondary);
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.patternBtnActive {
+  background-color: var(--ink-primary);
+  color: var(--ink-inverse);
+  border-color: var(--ink-primary);
+}
+
+.barsCompare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.barColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.colLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.barsGrid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 10px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.barItem {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.barTrack {
+  width: 100%;
+  height: 84px;
+  background-color: var(--bg-subtle);
+  border-radius: 3px;
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.barFillOrig,
+.barFillRecon {
+  width: 100%;
+  transition: height 120ms ease-out;
+}
+
+.barFillOrig {
+  background-color: #475569;
+}
+
+.barFillRecon {
+  background-color: var(--accent-primary);
+}
+
+.barVal {
+  font-size: 10px;
+  color: var(--ink-secondary);
+}
+
+.barIdx {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+.actionsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.btnPrimary,
+.btnWarn,
+.btnSecondary {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.btnPrimary {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  border: 1px solid var(--accent-primary);
+}
+
+.btnWarn {
+  background-color: var(--status-warn-soft);
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.btnSecondary {
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+}
+
+.btnSecondary:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+}
+
+.btnSecondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.latentSvg {
+  width: 100%;
+  height: auto;
+  display: block;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.latentLabel {
+  font-size: 10px;
+  fill: var(--ink-muted);
+}
+
+.latentLabelActive {
+  font-size: 10.5px;
+  font-weight: 600;
+  fill: var(--accent-primary);
+}
+
+.benchmarkSection {
+  padding-top: 16px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.benchHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.benchTitle {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.benchSub {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-top: 2px;
+}
+
+.benchPlaceholder {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.benchGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.benchItem {
+  padding: 10px 12px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.benchKey {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.benchVal {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.statusNominal {
+  color: var(--status-nominal);
+}
+
+.statusError {
+  color: var(--status-danger);
+}
+
+@media (max-width: 1024px) {
+  .twoCol {
+    grid-template-columns: 1fr;
+  }
+
+  .card {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .card {
+    padding: 16px;
+  }
+
+  .barsCompare,
+  .benchGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .barsGrid {
+    gap: 4px;
+    padding: 10px 6px;
+  }
+
+  .patternBtn,
+  .btnPrimary,
+  .btnWarn,
+  .btnSecondary {
+    min-height: 44px;
+  }
+
+  .actionsRow > button {
+    flex: 1 1 auto;
+  }
+
+  .benchHeader {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

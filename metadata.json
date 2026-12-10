@@ -1,0 +1,6 @@
+{
+  "name": "ArenaWASM AI Engine",
+  "description": "Motor de inteligencia artificial Zero-Alloc en AssemblyScript con arquitectura modular en SolidJS y CSS Modules.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

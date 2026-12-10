@@ -1,0 +1,25 @@
+{
+  "name": "arena-wasm-ai-solid",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "asbuild": "asc assembly/index.ts --target release --outFile public/ai-engine.wasm --optimizeLevel 3 --shrinkLevel 0 --converge --runtime stub --exportRuntime --initialMemory 96 --maximumMemory 512",
+    "dev": "npm run asbuild && vite --port=3000 --host=0.0.0.0",
+    "build": "npm run asbuild && vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist public/ai-engine.wasm",
+    "lint": "tsc --noEmit",
+    "test": "npm run asbuild && node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "solid-js": "^1.9.20",
+    "vite": "^8.3.0",
+    "vite-plugin-solid": "^2.11.17"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "assemblyscript": "^0.28.21",
+    "typescript": "^7.0.2"
+  }
+}

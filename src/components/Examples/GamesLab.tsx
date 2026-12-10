@@ -1,0 +1,977 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  type Component,
+} from 'solid-js';
+import { ArenaAIEngine } from '../../engine/aiEngine';
+import {
+  buildTrackDefinition,
+  checkMichiState,
+  judgeRps,
+  MichiLearningAgent,
+  RPS_LABELS,
+  RpsLearningAgent,
+  TrackDrivingAgent,
+  type CarState,
+  type MichiCell,
+  type MichiEvalStats,
+  type RpsBotStyle,
+  type RpsMove,
+  type TrackId,
+} from '../../engine/gamesRl';
+import { updateTelemetrySnapshot } from '../../state/engineStore';
+import { LossChart, type LossPoint } from '../MetricsChart/LossChart';
+import styles from '../../styles/GamesLab.module.css';
+
+interface GamesLabProps {
+  engine: ArenaAIEngine;
+}
+
+type GameMode = 'michi' | 'rps' | 'racing';
+
+const SENSOR_NAMES = ['Izq -60°', 'Izq -30°', 'Centro 0°', 'Der +30°', 'Der +60°'];
+
+export const GamesLab: Component<GamesLabProps> = (props) => {
+  const [gameMode, setGameMode] = createSignal<GameMode>('michi');
+
+  // --- Agentes WASM ---
+  const michiAgent = new MichiLearningAgent(props.engine);
+  const rpsAgent = new RpsLearningAgent(props.engine);
+  const trackAgent = new TrackDrivingAgent(props.engine);
+
+  // =========================================================================
+  // 1. ESTADO MICHI
+  // =========================================================================
+  const [michiBoard, setMichiBoard] = createSignal<MichiCell[]>([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const [michiHumanFirst, setMichiHumanFirst] = createSignal<boolean>(true);
+  const [michiShowQ, setMichiShowQ] = createSignal<boolean>(true);
+  const [michiQPreview, setMichiQPreview] = createSignal<number[]>([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const [michiEval, setMichiEval] = createSignal<MichiEvalStats>({
+    episodes: 0,
+    loss: 0.25,
+    winRatePct: 0,
+    nonLossRatePct: 0,
+  });
+  const [michiHistory, setMichiHistory] = createSignal<LossPoint[]>([]);
+  const [michiScore, setMichiScore] = createSignal({ human: 0, ai: 0, draw: 0 });
+  const [michiBusy, setMichiBusy] = createSignal(false);
+
+  const michiResult = createMemo(() => checkMichiState(michiBoard()));
+
+  const refreshMichiQ = (board: ReadonlyArray<MichiCell>): void => {
+    const { qValues } = michiAgent.chooseMove(board, 1);
+    setMichiQPreview(qValues);
+  };
+
+  const resetMichiBoard = (aiGoesFirst = !michiHumanFirst()): void => {
+    const empty: MichiCell[] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    if (aiGoesFirst) {
+      const { move } = michiAgent.chooseMove(empty, 1);
+      if (move >= 0) empty[move] = 1;
+    }
+    setMichiBoard(empty);
+    refreshMichiQ(empty);
+  };
+
+  const initMichiMode = (): void => {
+    const st = michiAgent.resetModel(91);
+    setMichiEval(st);
+    setMichiHistory([{ step: 0, loss: st.nonLossRatePct }]);
+    setMichiScore({ human: 0, ai: 0, draw: 0 });
+    updateTelemetrySnapshot(props.engine.getTelemetry());
+    resetMichiBoard(false);
+  };
+
+  const handleMichiTrain = (episodes: number): void => {
+    setMichiBusy(true);
+    queueMicrotask(() => {
+      try {
+        const res = michiAgent.trainEpisodes(episodes);
+        setMichiEval(res.evalStats);
+        setMichiHistory((prev) => [
+          ...prev.slice(-40),
+          { step: res.evalStats.episodes, loss: res.evalStats.nonLossRatePct },
+        ]);
+        updateTelemetrySnapshot(res.trainStats.telemetry);
+        refreshMichiQ(michiBoard());
+      } finally {
+        setMichiBusy(false);
+      }
+    });
+  };
+
+  const handleMichiCellClick = (idx: number): void => {
+    const cur = [...michiBoard()] as MichiCell[];
+    if (cur[idx] !== 0) return;
+    const stateBefore = checkMichiState(cur);
+    if (stateBefore.winner !== null || stateBefore.isDraw) return;
+
+    cur[idx] = -1;
+    const afterHuman = checkMichiState(cur);
+    if (afterHuman.winner === -1) {
+      setMichiBoard(cur);
+      setMichiScore((s) => ({ ...s, human: s.human + 1 }));
+      return;
+    }
+    if (afterHuman.isDraw) {
+      setMichiBoard(cur);
+      setMichiScore((s) => ({ ...s, draw: s.draw + 1 }));
+      return;
+    }
+
+    const { move } = michiAgent.chooseMove(cur, 1);
+    if (move >= 0) {
+      cur[move] = 1;
+    }
+    const afterAi = checkMichiState(cur);
+    setMichiBoard(cur);
+    if (afterAi.winner === 1) {
+      setMichiScore((s) => ({ ...s, ai: s.ai + 1 }));
+    } else if (afterAi.isDraw) {
+      setMichiScore((s) => ({ ...s, draw: s.draw + 1 }));
+    }
+    refreshMichiQ(cur);
+    updateTelemetrySnapshot(props.engine.getTelemetry());
+  };
+
+  // =========================================================================
+  // 2. ESTADO PIEDRA, PAPEL O TIJERA
+  // =========================================================================
+  const [rpsHumanMove, setRpsHumanMove] = createSignal<RpsMove | null>(null);
+  const [rpsAiMove, setRpsAiMove] = createSignal<RpsMove | null>(null);
+  const [rpsVerdict, setRpsVerdict] = createSignal<string>('Elige tu jugada para empezar');
+  const [rpsProbs, setRpsProbs] = createSignal<[number, number, number]>([0.33, 0.33, 0.34]);
+  const [rpsScore, setRpsScore] = createSignal({ ai: 0, human: 0, draw: 0, rounds: 0 });
+  const [rpsBotStyle, setRpsBotStyle] = createSignal<RpsBotStyle>('wsls');
+  const [rpsCurve, setRpsCurve] = createSignal<LossPoint[]>([]);
+
+  const initRpsMode = (): void => {
+    rpsAgent.resetModel(77);
+    const pred = rpsAgent.predictAndChoose();
+    setRpsProbs(pred.predictedHumanProbs);
+    setRpsHumanMove(null);
+    setRpsAiMove(null);
+    setRpsVerdict('Red lista en WASM: aprende tu secuencia jugada a jugada');
+    setRpsScore({ ai: 0, human: 0, draw: 0, rounds: 0 });
+    setRpsCurve([]);
+    updateTelemetrySnapshot(props.engine.getTelemetry());
+  };
+
+  const handleRpsPlay = (humanMove: RpsMove): void => {
+    const { aiMove } = rpsAgent.predictAndChoose();
+    const res = judgeRps(humanMove, aiMove);
+    const stats = rpsAgent.observeAndLearn(humanMove, aiMove, 6);
+    const nextPred = rpsAgent.predictAndChoose();
+
+    setRpsHumanMove(humanMove);
+    setRpsAiMove(aiMove);
+    setRpsProbs(nextPred.predictedHumanProbs);
+    setRpsVerdict(
+      res === 'ai'
+        ? 'Gana ArenaWASM (predijo tu patrón)'
+        : res === 'human'
+          ? 'Ganaste la ronda (la red se reajusta)'
+          : 'Empate técnico'
+    );
+
+    setRpsScore((prev) => {
+      const next = {
+        ai: prev.ai + (res === 'ai' ? 1 : 0),
+        human: prev.human + (res === 'human' ? 1 : 0),
+        draw: prev.draw + (res === 'draw' ? 1 : 0),
+        rounds: prev.rounds + 1,
+      };
+      const decisive = Math.max(1, next.ai + next.human);
+      const rate = (next.ai / decisive) * 100;
+      setRpsCurve((c) => [...c.slice(-40), { step: next.rounds, loss: rate }]);
+      return next;
+    });
+    updateTelemetrySnapshot(stats.telemetry);
+  };
+
+  const handleRpsSimulateBot = (): void => {
+    const sim = rpsAgent.simulatePatternBot(rpsBotStyle(), 60);
+    setRpsScore((prev) => ({
+      ai: prev.ai + sim.aiWins,
+      human: prev.human + sim.humanWins,
+      draw: prev.draw + sim.draws,
+      rounds: prev.rounds + 60,
+    }));
+    const startRound = rpsScore().rounds;
+    const pts = sim.winRateCurve.map((val, idx) => ({
+      step: startRound + (idx + 1) * 5,
+      loss: val,
+    }));
+    setRpsCurve((prev) => [...prev.slice(-30), ...pts]);
+    const pred = rpsAgent.predictAndChoose();
+    setRpsProbs(pred.predictedHumanProbs);
+    setRpsVerdict(
+      `Simulación 60 rondas: IA ${sim.aiWins}G · Bot ${sim.humanWins}G · ${sim.draws}E`
+    );
+    if (sim.lastStats) updateTelemetrySnapshot(sim.lastStats.telemetry);
+  };
+
+  // =========================================================================
+  // 3. ESTADO PISTA DE CARRERAS AUTÓNOMA
+  // =========================================================================
+  const [trackId, setTrackId] = createSignal<TrackId>('oval');
+  const trackDef = createMemo(() => buildTrackDefinition(trackId()));
+  const [car, setCar] = createSignal<CarState>(trackAgent.createInitialCar(trackDef()));
+  const [driveMode, setDriveMode] = createSignal<'auto' | 'manual'>('auto');
+  const [driveRunning, setDriveRunning] = createSignal<boolean>(true);
+  const [raceStats, setRaceStats] = createSignal({
+    episodes: 0,
+    replaySamples: 0,
+    maxProgressPct: 0,
+    lapsEval: 0,
+    loss: 0,
+  });
+  const [raceHistory, setRaceHistory] = createSignal<LossPoint[]>([]);
+  const [lastControl, setLastControl] = createSignal<{ steer: number; throttle: number }>({
+    steer: 0,
+    throttle: 0,
+  });
+
+  // Estado de entrada manual (teclado o botones táctiles)
+  const [keysHeld, setKeysHeld] = createSignal({
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+  });
+
+  const initRacingMode = (): void => {
+    const tr = buildTrackDefinition(trackId());
+    trackAgent.resetModel(307);
+    setCar(trackAgent.createInitialCar(tr));
+    setRaceStats({
+      episodes: 0,
+      replaySamples: 0,
+      maxProgressPct: 0,
+      lapsEval: 0,
+      loss: 0,
+    });
+    setRaceHistory([]);
+    updateTelemetrySnapshot(props.engine.getTelemetry());
+  };
+
+  const handleTrainDriver = (episodes: number): void => {
+    const tr = trackDef();
+    const res = trackAgent.trainAutonomousEpisodes(tr, episodes);
+    setRaceStats({
+      episodes: res.episodesTotal,
+      replaySamples: trackAgent.getReplaySize(),
+      maxProgressPct: res.maxProgressPct,
+      lapsEval: res.lapsCompleted,
+      loss: res.loss,
+    });
+    setRaceHistory((prev) => [
+      ...prev.slice(-30),
+      { step: res.episodesTotal, loss: Math.min(200, res.maxProgressPct) },
+    ]);
+    setCar(trackAgent.createInitialCar(tr));
+    setDriveMode('auto');
+    setDriveRunning(true);
+    if (res.telemetry) updateTelemetrySnapshot(res.telemetry);
+  };
+
+  const handleTrainFromHuman = (): void => {
+    const st = trackAgent.trainFromReplay(20);
+    if (!st) return;
+    const pure = trackAgent.evaluatePurePolicy(trackDef());
+    setRaceStats((prev) => ({
+      ...prev,
+      replaySamples: trackAgent.getReplaySize(),
+      maxProgressPct: Math.max(prev.maxProgressPct, pure.progressPct),
+      lapsEval: Math.max(prev.lapsEval, pure.laps),
+      loss: st.loss,
+    }));
+    setDriveMode('auto');
+    setCar(trackAgent.createInitialCar(trackDef()));
+    setDriveRunning(true);
+    updateTelemetrySnapshot(st.telemetry);
+  };
+
+  // Inicializar modelo correspondiente en WASM al cambiar entre los 3 ejemplos
+  createEffect(() => {
+    const mode = gameMode();
+    if (mode === 'michi') {
+      initMichiMode();
+    } else if (mode === 'rps') {
+      initRpsMode();
+    } else {
+      initRacingMode();
+    }
+  });
+
+  // Bucle de física 30 FPS para el circuito solo cuando la pestaña Pista está activa y en marcha
+  createEffect(() => {
+    if (gameMode() !== 'racing' || !driveRunning()) return;
+
+    const timer = window.setInterval(() => {
+      const tr = trackDef();
+      const cur = car();
+      if (cur.crashed) {
+        // Reiniciar suavemente tras choque breve en demo autónoma
+        if (driveMode() === 'auto') {
+          setCar(trackAgent.createInitialCar(tr));
+        }
+        return;
+      }
+
+      let steer = 0;
+      let throttle = 0.2;
+
+      if (driveMode() === 'auto') {
+        const pred = trackAgent.predictControl(cur);
+        steer = pred.steer;
+        throttle = pred.throttle;
+      } else {
+        const k = keysHeld();
+        steer = (k.right ? 0.85 : 0) - (k.left ? 0.85 : 0);
+        throttle = k.up ? 0.9 : k.down ? -0.8 : 0.25;
+        trackAgent.recordHumanSample(cur, steer, throttle);
+        if (cur.steps % 6 === 0) {
+          setRaceStats((s) => ({ ...s, replaySamples: trackAgent.getReplaySize() }));
+        }
+      }
+
+      setLastControl({ steer, throttle });
+      setCar(trackAgent.stepPhysics(tr, cur, steer, throttle));
+    }, 34);
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (gameMode() !== 'racing' || driveMode() !== 'manual') return;
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        e.preventDefault();
+      }
+      setKeysHeld((k) => ({
+        left: k.left || e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A',
+        right: k.right || e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D',
+        up: k.up || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W',
+        down: k.down || e.key === 'ArrowDown' || e.key === 's' || e.key === 'S',
+      }));
+    };
+
+    const onKeyUp = (e: KeyboardEvent): void => {
+      setKeysHeld((k) => ({
+        left: e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A' ? false : k.left,
+        right: e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D' ? false : k.right,
+        up: e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W' ? false : k.up,
+        down: e.key === 'ArrowDown' || e.key === 's' || e.key === 'S' ? false : k.down,
+      }));
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    onCleanup(() => {
+      window.clearInterval(timer);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    });
+  });
+
+  // Geometría SVG de la pista
+  const trackCenterPath = createMemo(() => {
+    const pts = trackDef().waypoints;
+    if (pts.length === 0) return '';
+    return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ') + ' Z';
+  });
+
+  const carPolygon = createMemo(() => {
+    const c = car();
+    const cos = Math.cos(c.heading);
+    const sin = Math.sin(c.heading);
+    const pts: Array<[number, number]> = [
+      [11, 0],
+      [-8, -6.5],
+      [-5, 0],
+      [-8, 6.5],
+    ];
+    return pts
+      .map(([lx, ly]) => `${(c.x + lx * cos - ly * sin).toFixed(1)},${(c.y + lx * sin + ly * cos).toFixed(1)}`)
+      .join(' ');
+  });
+
+  return (
+    <section class={styles.wrapper}>
+      <div class={styles.toolbar}>
+        <div class={styles.segmented} role="tablist" aria-label="Entornos de aprendizaje RL">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={gameMode() === 'michi'}
+            class={`${styles.segBtn} ${gameMode() === 'michi' ? styles.segBtnActive : ''}`}
+            onClick={() => setGameMode('michi')}
+          >
+            1. Michi (Q-Learning)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={gameMode() === 'rps'}
+            class={`${styles.segBtn} ${gameMode() === 'rps' ? styles.segBtnActive : ''}`}
+            onClick={() => setGameMode('rps')}
+          >
+            2. Piedra, Papel o Tijera
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={gameMode() === 'racing'}
+            class={`${styles.segBtn} ${gameMode() === 'racing' ? styles.segBtnActive : ''}`}
+            onClick={() => setGameMode('racing')}
+          >
+            3. Pista de Carreras Autónoma
+          </button>
+        </div>
+
+        <Show when={gameMode() === 'michi'}>
+          <div class={styles.toolbarRight}>
+            <div class={styles.inlineMetrics}>
+              <span class="tabular">Partidas RL: {michiEval().episodes}</span>
+              <span aria-hidden="true">·</span>
+              <span class="tabular">No-derrotas: {michiEval().nonLossRatePct.toFixed(0)}%</span>
+            </div>
+            <button
+              type="button"
+              class={styles.btnPrimary}
+              disabled={michiBusy()}
+              onClick={() => handleMichiTrain(160)}
+            >
+              {michiBusy() ? 'Entrenando...' : 'Entrenar Self-Play (+160)'}
+            </button>
+            <button type="button" class={styles.btnSecondary} onClick={initMichiMode}>
+              Reiniciar Red
+            </button>
+          </div>
+        </Show>
+
+        <Show when={gameMode() === 'rps'}>
+          <div class={styles.toolbarRight}>
+            <div class={styles.inlineMetrics}>
+              <span class="tabular">Rondas: {rpsScore().rounds}</span>
+              <span aria-hidden="true">·</span>
+              <span class="tabular">
+                Efectividad IA:{' '}
+                {rpsScore().ai + rpsScore().human > 0
+                  ? ((rpsScore().ai / (rpsScore().ai + rpsScore().human)) * 100).toFixed(0)
+                  : '—'}
+                %
+              </span>
+            </div>
+            <button type="button" class={styles.btnSecondary} onClick={initRpsMode}>
+              Reiniciar Memoria
+            </button>
+          </div>
+        </Show>
+
+        <Show when={gameMode() === 'racing'}>
+          <div class={styles.toolbarRight}>
+            <div class={styles.inlineMetrics}>
+              <span class="tabular">Episodios: {raceStats().episodes}</span>
+              <span aria-hidden="true">·</span>
+              <span class="tabular">Avance máx: {raceStats().maxProgressPct.toFixed(0)}%</span>
+            </div>
+            <button
+              type="button"
+              class={styles.btnPrimary}
+              onClick={() => handleTrainDriver(10)}
+            >
+              Entrenar Piloto (+10 ep.)
+            </button>
+            <button type="button" class={styles.btnSecondary} onClick={initRacingMode}>
+              Reiniciar Piloto
+            </button>
+          </div>
+        </Show>
+      </div>
+
+      {/* ================================================================= */}
+      {/* MODO 1: MICHI (TIC-TAC-TOE) Q-LEARNING                            */}
+      {/* ================================================================= */}
+      <Show when={gameMode() === 'michi'}>
+        <div class={styles.twoCol}>
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Tablero de Michi contra Red Q-WASM</h2>
+                <p class={styles.cardDesc}>
+                  Red [9→36→24→9] entrenada por Diferencia Temporal (TD). Empieza con pesos
+                  aleatorios y aprende táctica con cada lote de Self-Play.
+                </p>
+              </div>
+              <label class={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={michiShowQ()}
+                  onChange={(e) => setMichiShowQ(e.currentTarget.checked)}
+                />
+                <span>Ver valor Q</span>
+              </label>
+            </div>
+
+            <div class={styles.michiLayout}>
+              <div class={styles.michiGrid} role="grid" aria-label="Tablero 3 por 3 de Michi">
+                <For each={michiBoard()}>
+                  {(cell, idx) => {
+                    const isWinCell = () => michiResult().line?.includes(idx()) ?? false;
+                    const qVal = () => michiQPreview()[idx()] ?? 0;
+                    const disabled = () =>
+                      cell !== 0 || michiResult().winner !== null || michiResult().isDraw;
+                    return (
+                      <button
+                        type="button"
+                        class={`${styles.michiCell} ${isWinCell() ? styles.michiCellWin : ''}`}
+                        disabled={disabled()}
+                        onClick={() => handleMichiCellClick(idx())}
+                        aria-label={`Casilla ${idx() + 1}`}
+                      >
+                        <Show when={cell === -1}>
+                          <span class={styles.markX}>X</span>
+                        </Show>
+                        <Show when={cell === 1}>
+                          <span class={styles.markO}>O</span>
+                        </Show>
+                        <Show when={cell === 0 && michiShowQ()}>
+                          <span class={`${styles.cellQ} tabular`}>
+                            Q {qVal() >= 0 ? `+${qVal().toFixed(2)}` : qVal().toFixed(2)}
+                          </span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+
+              <div class={styles.statusBar}>
+                <span>
+                  {michiResult().winner === 1
+                    ? 'Ganó la Red WASM (O)'
+                    : michiResult().winner === -1
+                      ? 'Ganaste tú (X)'
+                      : michiResult().isDraw
+                        ? 'Empate en el tablero'
+                        : 'Tu turno (juegas con X)'}
+                </span>
+                <div class={styles.botRow}>
+                  <button
+                    type="button"
+                    class={styles.btnSecondary}
+                    onClick={() => {
+                      const nextFirst = !michiHumanFirst();
+                      setMichiHumanFirst(nextFirst);
+                      resetMichiBoard(!nextFirst);
+                    }}
+                  >
+                    {michiHumanFirst() ? 'Turno inicial: Tú' : 'Turno inicial: IA'}
+                  </button>
+                  <button
+                    type="button"
+                    class={styles.btnPrimary}
+                    onClick={() => resetMichiBoard(!michiHumanFirst())}
+                  >
+                    Nueva Partida
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Progreso de Aprendizaje Q-Network</h2>
+                <p class={styles.cardDesc}>
+                  Evaluación sin asistencia frente a jugador aleatorio y marcador de tus partidas
+                </p>
+              </div>
+            </div>
+
+            <div class={styles.statGrid}>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Victorias IA (vs Azar)</span>
+                <div class={`${styles.statNum} tabular`}>{michiEval().winRatePct.toFixed(0)}%</div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>No-derrotas IA</span>
+                <div class={`${styles.statNum} tabular`}>{michiEval().nonLossRatePct.toFixed(0)}%</div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Duelo humano (X / E / O)</span>
+                <div class={`${styles.statNum} tabular`}>
+                  {michiScore().human} / {michiScore().draw} / {michiScore().ai}
+                </div>
+              </div>
+            </div>
+
+            <LossChart
+              history={michiHistory()}
+              label="Tasa de No-Derrota (%) durante entrenamiento Self-Play"
+            />
+          </div>
+        </div>
+      </Show>
+
+      {/* ================================================================= */}
+      {/* MODO 2: PIEDRA, PAPEL O TIJERA                                    */}
+      {/* ================================================================= */}
+      <Show when={gameMode() === 'rps'}>
+        <div class={styles.twoCol}>
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Duelo Adaptativo: Piedra, Papel o Tijera</h2>
+                <p class={styles.cardDesc}>
+                  Red clasificadora [12→24→16→3] que aprende en tiempo real tus hábitos secuenciales
+                  tras cada ronda.
+                </p>
+              </div>
+            </div>
+
+            <div class={styles.rpsChoices}>
+              <For each={[0, 1, 2] as RpsMove[]}>
+                {(mv) => (
+                  <button
+                    type="button"
+                    class={styles.rpsBtn}
+                    onClick={() => handleRpsPlay(mv)}
+                  >
+                    <span>{RPS_LABELS[mv]}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+
+            <div class={styles.rpsArena}>
+              <div class={styles.rpsSide}>
+                <span class={styles.rpsSideLbl}>Tu jugada</span>
+                <span class={styles.rpsMove}>
+                  {rpsHumanMove() !== null ? RPS_LABELS[rpsHumanMove()!] : '—'}
+                </span>
+              </div>
+              <div class={styles.rpsVerdict}>{rpsVerdict()}</div>
+              <div class={styles.rpsSide}>
+                <span class={styles.rpsSideLbl}>ArenaWASM jugó</span>
+                <span class={styles.rpsMove}>
+                  {rpsAiMove() !== null ? RPS_LABELS[rpsAiMove()!] : '—'}
+                </span>
+              </div>
+            </div>
+
+            <div class={styles.probRow}>
+              <span class={styles.statLbl}>
+                Predicción de tu próxima jugada (antes de que lances):
+              </span>
+              <For each={[0, 1, 2]}>
+                {(i) => {
+                  const p = () => rpsProbs()[i] ?? 0.33;
+                  return (
+                    <div class={styles.probItem}>
+                      <span>{RPS_LABELS[i]}</span>
+                      <div class={styles.probTrack}>
+                        <div class={styles.probFill} style={{ width: `${Math.round(p() * 100)}%` }} />
+                      </div>
+                      <span class="tabular">{(p() * 100).toFixed(0)}%</span>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+
+            <div class={styles.botRow}>
+              <select
+                class={styles.select}
+                aria-label="Perfil de bot rival para entrenar"
+                value={rpsBotStyle()}
+                onChange={(e) => setRpsBotStyle(e.currentTarget.value as RpsBotStyle)}
+              >
+                <option value="wsls">Bot psicológico (Repite si gana / Cambia si pierde)</option>
+                <option value="cycle">Bot cíclico (Piedra → Papel → Tijera)</option>
+                <option value="biased">Bot sesgado (65% Piedra)</option>
+              </select>
+              <button type="button" class={styles.btnPrimary} onClick={handleRpsSimulateBot}>
+                Simular 60 rondas y aprender
+              </button>
+            </div>
+          </div>
+
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Marcador y Curva de Adaptación</h2>
+                <p class={styles.cardDesc}>
+                  Porcentaje de victorias de la red WASM excluyendo empates conforme detecta el patrón
+                </p>
+              </div>
+            </div>
+
+            <div class={styles.statGrid}>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Victorias WASM</span>
+                <div class={`${styles.statNum} tabular`}>{rpsScore().ai}</div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Empates</span>
+                <div class={`${styles.statNum} tabular`}>{rpsScore().draw}</div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Victorias Rival</span>
+                <div class={`${styles.statNum} tabular`}>{rpsScore().human}</div>
+              </div>
+            </div>
+
+            <LossChart
+              history={rpsCurve()}
+              label="Tasa de Victoria IA (%) — Base azar = 50%"
+            />
+          </div>
+        </div>
+      </Show>
+
+      {/* ================================================================= */}
+      {/* MODO 3: PISTA DE CARRERAS AUTÓNOMA                                */}
+      {/* ================================================================= */}
+      <Show when={gameMode() === 'racing'}>
+        <div class={styles.twoCol}>
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Circuito 2D con 5 Sensores LiDAR en Tiempo Real</h2>
+                <p class={styles.cardDesc}>
+                  Red [6→24→16→2] controla dirección y acelerador. Pulsa «Entrenar Piloto» para
+                  que aprenda a trazar sin salirse, o conduce tú mismo para enseñarle.
+                </p>
+              </div>
+              <select
+                class={styles.select}
+                aria-label="Circuito de pruebas"
+                value={trackId()}
+                onChange={(e) => {
+                  const next = e.currentTarget.value as TrackId;
+                  setTrackId(next);
+                  setCar(trackAgent.createInitialCar(buildTrackDefinition(next)));
+                }}
+              >
+                <option value="oval">Óvalo de Velocidad</option>
+                <option value="chicane">Circuito Técnico S-Chicane</option>
+              </select>
+            </div>
+
+            <svg
+              class={styles.trackSvg}
+              viewBox="0 0 640 380"
+              role="img"
+              aria-label="Pista de carreras con vehículo autónomo"
+            >
+              {/* Bordes exteriores claros y asfalto */}
+              <path
+                d={trackCenterPath()}
+                fill="none"
+                stroke="#e2e8f0"
+                stroke-width={trackDef().halfWidth * 2 + 8}
+                stroke-linejoin="round"
+              />
+              <path
+                d={trackCenterPath()}
+                fill="none"
+                stroke="#334155"
+                stroke-width={trackDef().halfWidth * 2}
+                stroke-linejoin="round"
+              />
+              <path
+                d={trackCenterPath()}
+                fill="none"
+                stroke="#64748b"
+                stroke-width="2"
+                stroke-dasharray="10 10"
+              />
+              {/* Línea de meta */}
+              <line
+                x1={trackDef().startX - trackDef().halfWidth}
+                y1={trackDef().startY}
+                x2={trackDef().startX + trackDef().halfWidth}
+                y2={trackDef().startY}
+                stroke="#f8fafc"
+                stroke-width="4"
+                stroke-dasharray="6 4"
+              />
+
+              {/* 5 Rayos LiDAR */}
+              <For each={car().sensorEndpoints}>
+                {(pt, i) => {
+                  const dist = () => car().sensorDistances[i()] ?? 1;
+                  const rayColor = () =>
+                    dist() < 0.25 ? '#ef4444' : dist() < 0.55 ? '#f59e0b' : '#38bdf8';
+                  return (
+                    <>
+                      <line
+                        x1={car().x}
+                        y1={car().y}
+                        x2={pt.x}
+                        y2={pt.y}
+                        stroke={rayColor()}
+                        stroke-width="1.6"
+                        stroke-opacity="0.85"
+                      />
+                      <circle cx={pt.x} cy={pt.y} r="3" fill={rayColor()} />
+                    </>
+                  );
+                }}
+              </For>
+
+              {/* Vehículo */}
+              <polygon
+                points={carPolygon()}
+                fill={car().crashed ? '#ef4444' : '#0ea5e9'}
+                stroke="#ffffff"
+                stroke-width="1.5"
+              />
+            </svg>
+
+            <div class={styles.driveControlsRow}>
+              <div class={styles.segmented}>
+                <button
+                  type="button"
+                  class={`${styles.segBtn} ${driveMode() === 'auto' ? styles.segBtnActive : ''}`}
+                  onClick={() => setDriveMode('auto')}
+                >
+                  Piloto Autónomo WASM
+                </button>
+                <button
+                  type="button"
+                  class={`${styles.segBtn} ${driveMode() === 'manual' ? styles.segBtnActive : ''}`}
+                  onClick={() => setDriveMode('manual')}
+                >
+                  Conducir Manual (Enseñar)
+                </button>
+              </div>
+
+              <div class={styles.botRow}>
+                <button
+                  type="button"
+                  class={styles.btnSecondary}
+                  onClick={() => setDriveRunning((r) => !r)}
+                >
+                  {driveRunning() ? 'Pausar' : 'Reanudar'}
+                </button>
+                <button
+                  type="button"
+                  class={styles.btnSecondary}
+                  onClick={() => {
+                    setCar(trackAgent.createInitialCar(trackDef()));
+                    setDriveRunning(true);
+                  }}
+                >
+                  Ubicar en Meta
+                </button>
+              </div>
+            </div>
+
+            <Show when={driveMode() === 'manual'}>
+              <div class={styles.touchPad}>
+                <button
+                  type="button"
+                  class={`${styles.pedalBtn} ${keysHeld().left ? styles.pedalBtnActive : ''}`}
+                  onPointerDown={() => setKeysHeld((k) => ({ ...k, left: true }))}
+                  onPointerUp={() => setKeysHeld((k) => ({ ...k, left: false }))}
+                  onPointerLeave={() => setKeysHeld((k) => ({ ...k, left: false }))}
+                >
+                  Izquierda (A / ←)
+                </button>
+                <button
+                  type="button"
+                  class={`${styles.pedalBtn} ${keysHeld().up ? styles.pedalBtnActive : ''}`}
+                  onPointerDown={() => setKeysHeld((k) => ({ ...k, up: true }))}
+                  onPointerUp={() => setKeysHeld((k) => ({ ...k, up: false }))}
+                  onPointerLeave={() => setKeysHeld((k) => ({ ...k, up: false }))}
+                >
+                  Acelerar (W / ↑)
+                </button>
+                <button
+                  type="button"
+                  class={`${styles.pedalBtn} ${keysHeld().down ? styles.pedalBtnActive : ''}`}
+                  onPointerDown={() => setKeysHeld((k) => ({ ...k, down: true }))}
+                  onPointerUp={() => setKeysHeld((k) => ({ ...k, down: false }))}
+                  onPointerLeave={() => setKeysHeld((k) => ({ ...k, down: false }))}
+                >
+                  Frenar (S / ↓)
+                </button>
+                <button
+                  type="button"
+                  class={`${styles.pedalBtn} ${keysHeld().right ? styles.pedalBtnActive : ''}`}
+                  onPointerDown={() => setKeysHeld((k) => ({ ...k, right: true }))}
+                  onPointerUp={() => setKeysHeld((k) => ({ ...k, right: false }))}
+                  onPointerLeave={() => setKeysHeld((k) => ({ ...k, right: false }))}
+                >
+                  Derecha (D / →)
+                </button>
+              </div>
+              <button
+                type="button"
+                class={styles.btnPrimary}
+                disabled={raceStats().replaySamples < 8}
+                onClick={handleTrainFromHuman}
+              >
+                Aprender de mi conducción ({raceStats().replaySamples} muestras grabadas)
+              </button>
+            </Show>
+          </div>
+
+          <div class={styles.card}>
+            <div class={styles.cardHeader}>
+              <div>
+                <h2 class={styles.cardTitle}>Telemetría del Vehículo y Sensores</h2>
+                <p class={styles.cardDesc}>
+                  Lecturas en vivo enviadas como entrada de 6 dimensiones a la red WASM
+                </p>
+              </div>
+            </div>
+
+            <div class={styles.statGrid}>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Vueltas / Estado</span>
+                <div class={`${styles.statNum} tabular`}>
+                  {car().laps} · {car().crashed ? 'Choque' : 'En pista'}
+                </div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Velocidad</span>
+                <div class={`${styles.statNum} tabular`}>{(car().speed * 32).toFixed(0)} km/h</div>
+              </div>
+              <div class={styles.statItem}>
+                <span class={styles.statLbl}>Giro / Gas</span>
+                <div class={`${styles.statNum} tabular`}>
+                  {lastControl().steer.toFixed(2)} / {lastControl().throttle.toFixed(2)}
+                </div>
+              </div>
+            </div>
+
+            <div class={styles.sensorGrid}>
+              <For each={car().sensorDistances}>
+                {(d, i) => (
+                  <div class={styles.sensorItem}>
+                    <span>{SENSOR_NAMES[i()]}</span>
+                    <div class={styles.probTrack}>
+                      <div class={styles.probFill} style={{ width: `${Math.round(d * 100)}%` }} />
+                    </div>
+                    <span class="tabular">{(d * 100).toFixed(0)}%</span>
+                  </div>
+                )}
+              </For>
+            </div>
+
+            <LossChart
+              history={raceHistory()}
+              label="Avance en pista (%) por Episodios de Entrenamiento"
+            />
+          </div>
+        </div>
+      </Show>
+    </section>
+  );
+};
