@@ -119,6 +119,10 @@ npm run build
 npm run lint
 ```
 
+## Despliegue en GitHub Pages (`ml-lite`)
+
+El repositorio incluye el flujo `.github/workflows/deploy.yml`, que valida tipos (`npm run lint`), compila AssemblyScript y ejecuta las pruebas (`npm test`), construye el sitio con `VITE_BASE_PATH=/ml-lite/` (`npm run build`) y publica `./dist` en GitHub Pages al hacer `push` en `main` o `master` (o de forma manual con *Run workflow*). En GitHub, activa **Settings → Pages → Source: GitHub Actions**.
+
 ---
 
 ## Ejemplo rápido de uso en TypeScript

@@ -33,11 +33,13 @@ function createImports(getMemory: () => WebAssembly.Memory | null): WebAssembly.
   };
 }
 
+const DEFAULT_WASM_URL = `${import.meta.env.BASE_URL}ai-engine.wasm`;
+
 /**
  * Carga e instancia `public/ai-engine.wasm` una sola vez y mantiene vistas
  * TypedArray sin copias sobre la memoria lineal WebAssembly.
  */
-export function loadWasmEngine(wasmUrl = '/ai-engine.wasm'): Promise<WasmInstanceHandle> {
+export function loadWasmEngine(wasmUrl = DEFAULT_WASM_URL): Promise<WasmInstanceHandle> {
   if (cachedHandlePromise) {
     return cachedHandlePromise;
   }

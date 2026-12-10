@@ -25,7 +25,7 @@ export class ArenaAIEngine {
     this.handle = handle;
   }
 
-  static async create(wasmUrl = '/ai-engine.wasm'): Promise<ArenaAIEngine> {
+  static async create(wasmUrl?: string): Promise<ArenaAIEngine> {
     const handle = await loadWasmEngine(wasmUrl);
     return new ArenaAIEngine(handle);
   }
