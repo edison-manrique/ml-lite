@@ -33,11 +33,12 @@ Motor de redes neuronales en **AssemblyScript** compilado a **WebAssembly** con 
 2. **Predicción de Demanda 7d y Punto de Reorden (ROP)**: estima demanda semanal, ROP y cantidad exacta de compra por SKU, con importación de inventario real, conteo de SKUs bajo riesgo y exportación de órdenes de reposición CSV.
 3. **Auditoría de Báscula y Picking (Detección de Anomalías)**: Autoencoder `[5 → 10 → 2 → 10 → 5]` entrenado solo con lecturas nominales para auditar lotes reales CSV de muelle/báscula y exportar el reporte MSE.
 
-### 2. Juegos e IA por Refuerzo (`GamesLab`)
-- Tres entornos interactivos donde el motor WASM aprende desde cero mediante mini-batches y *Experience Replay* sin asignar memoria fuera de la Arena:
-  1. **Michi (Tic-Tac-Toe)**: Red **Q-Network `[9 → 36 → 24 → 9]`** entrenada por *Self-Play* + respaldo Bellman TD, con mapa opcional de Q-valores sobre cada casilla y tasa de no-derrota en vivo.
+### 2. Juegos, Conducción Universal y Micro-IA (`GamesLab`)
+- Cuatro entornos interactivos donde el motor WASM aprende desde cero mediante mini-batches y *Experience Replay* sin asignar memoria fuera de la Arena:
+  1. **Michi (Tic-Tac-Toe)**: Red **Q-Network `[27 → 96 → 64 → 9]`** (`SiLU`) con aumento rotacional $D_4$, *Replay Priorizado* y respaldo Bellman Minimax-TD ($\gamma = 0.65$), priorizando el remate inmediato (+1.00) sobre defender.
   2. **Piedra, Papel o Tijera**: Predictor secuencial **`[12 → 24 → 16 → 3]`** que observa el historial reciente para anticipar y contraatacar al jugador humano o bots con patrones (*Cíclico*, *Win-Stay Lose-Shift*, *Sesgado*).
-  3. **Conducción Autónoma en Pista**: Agente **`[6 → 24 → 16 → 2]`** conectado a **5 sensores LiDAR** y velocidad, con entrenamiento autónomo (*DAgger rollout*), conducción manual con teclado/pedales táctiles e imitación (*Behavioral Cloning*) en circuitos **Óvalo** y **S-Chicane**.
+  3. **Piloto Universal LiDAR en Pistas Aleatorias**: Agente **`[8 → 40 → 24 → 2]`** conectado a **7 haces LiDAR egocéntricos** y velocidad, entrenado con circuitos aleatorios procedurales y aumento espejo izquierda/derecha para generalizar *Zero-Shot* a cualquier pista nueva sin reentrenar.
+  4. **Micro-IA (Tokenizador BPE + Q&A WASM)**: Tokenizador *Byte-Pair Encoding* (`MicroBpeTokenizer`) que aprende fusiones de subpalabras del corpus y clasificador neuronal **`[64 → 96 → 48 → N]`** en WebAssembly capaz de responder preguntas y paráfrasis inéditas o asimilar nuevos pares pregunta/respuesta añadidos por el usuario.
 
 ### 3. Científico ML y Almacén — Ensemble-SINDy (`SindyLab`)
 - Descubrimiento simbólico de dinámicas reales de almacén, sistemas clásicos o **series temporales importadas por CSV** (con probabilidades de inclusión $P(\text{incl.})$ para eliminar espurios con hasta **20% de ruido**, plantilla descargable, curvas RK4 a CSV y ecuaciones en JSON):
@@ -74,7 +75,7 @@ Motor de redes neuronales en **AssemblyScript** compilado a **WebAssembly** con 
 │   ├── favicon.svg
 │   └── robots.txt
 ├── src/
-│   ├── engine/                # Puente TypeScript Zero-Copy, datasets y agentes RL (gamesRl.ts)
+│   ├── engine/                # Puente TypeScript Zero-Copy, datasets, RL (gamesRl.ts) y Micro-IA (microLlm.ts)
 │   ├── state/
 │   │   └── engineStore.ts     # Estado reactivo con señales de SolidJS
 │   ├── utils/
@@ -89,7 +90,8 @@ Motor de redes neuronales en **AssemblyScript** compilado a **WebAssembly** con 
 │   ├── 03-logistics.test.mjs  # Casos reales de almacén (Slotting, Demanda, Auditoría)
 │   ├── 04-sindy.test.mjs      # SINDy + RK4, Weak-Form y Ensemble-SINDy contra 18% de ruido
 │   ├── 05-benchmark.test.mjs  # Pruebas de estrés y rendimiento Zero-Alloc
-│   └── 06-games-rl.test.mjs   # Aprendizaje WASM en Michi, Piedra-Papel-Tijera y Pista LiDAR
+│   ├── 06-games-rl.test.mjs   # Michi Minimax-TD, Piedra-Papel-Tijera y Piloto LiDAR Zero-Shot
+│   └── 07-micro-llm.test.mjs  # Tokenizador BPE y clasificador Q&A neuronal WASM en 64D
 ├── index.html                 # SEO, OpenGraph, Twitter Cards y JSON-LD Schema.org
 ├── package.json
 └── vite.config.ts

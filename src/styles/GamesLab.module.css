@@ -427,6 +427,201 @@
   accent-color: var(--accent-primary);
 }
 
+/* --- MICRO-IA (TOKENIZADOR BPE + Q&A) --- */
+
+.qaPromptForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.qaInput {
+  flex: 1 1 240px;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: 13.5px;
+}
+
+.qaInput:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent-primary);
+}
+
+.qaQuickGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qaQuickBtn {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast),
+    background-color var(--transition-fast);
+}
+
+.qaQuickBtn:hover {
+  border-color: var(--accent-primary);
+  color: var(--ink-primary);
+  background-color: var(--accent-soft);
+}
+
+.qaAnswerBox {
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--accent-primary);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.qaAnswerHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.qaTopicTag {
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.qaConfidence {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.qaAnswerText {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.qaAltRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 8px;
+}
+
+.tokenSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tokenStream {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.tokenBox {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background-color: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-primary);
+}
+
+.tokenId {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+
+.mergeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.mergeItem {
+  padding: 5px 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background-color: var(--bg-canvas);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.qaTeachForm {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.qaTeachFull {
+  grid-column: 1 / -1;
+}
+
+.qaCorpusList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.qaCorpusItem {
+  padding: 8px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.qaCorpusTop {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.qaCorpusPrompt {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
 @media (max-width: 1040px) {
   .twoCol {
     grid-template-columns: 1fr;
@@ -456,16 +651,23 @@
 
   .btnPrimary,
   .btnSecondary,
-  .select {
+  .select,
+  .qaInput {
     min-height: 44px;
     flex: 1 1 auto;
+  }
+
+  .qaQuickBtn {
+    min-height: 44px;
   }
 
   .card {
     padding: 16px;
   }
 
-  .statGrid {
+  .statGrid,
+  .qaQuickGrid,
+  .qaTeachForm {
     grid-template-columns: 1fr;
   }
 
@@ -473,3 +675,4 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+

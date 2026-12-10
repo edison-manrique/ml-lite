@@ -661,10 +661,11 @@ export class RpsLearningAgent {
 // 3. CONDUCCIÓN AUTÓNOMA EN PISTA DE CARRERAS — LIDAR + POLÍTICA NEURONAL WASM
 // ============================================================================
 
-export type TrackId = 'oval' | 'chicane';
+export type TrackId = 'oval' | 'chicane' | 'random';
 
 export interface TrackDefinition {
   id: TrackId;
+  seed: number;
   label: string;
   halfWidth: number;
   waypoints: ReadonlyArray<{ x: number; y: number; tx: number; ty: number }>;
@@ -682,39 +683,70 @@ export interface CarState {
   progressIdx: number;
   laps: number;
   steps: number;
-  sensorDistances: [number, number, number, number, number]; // Normalizado [0, 1]
+  sensorDistances: [number, number, number, number, number, number, number]; // 7 haces LiDAR [0, 1]
   sensorEndpoints: Array<{ x: number; y: number }>;
 }
 
 const TRACK_W = 640;
 const TRACK_H = 380;
-const SENSOR_ANGLES = [-1.05, -0.52, 0.0, 0.52, 1.05] as const; // -60°, -30°, 0°, +30°, +60°
+// 7 rayos egocéntricos simétricos (-72°, -45°, -20°, 0°, +20°, +45°, +72°)
+const SENSOR_ANGLES = [-1.25, -0.78, -0.35, 0.0, 0.35, 0.78, 1.25] as const;
 const MAX_SENSOR_RANGE = 165;
 
-export function buildTrackDefinition(id: TrackId): TrackDefinition {
+export function buildTrackDefinition(
+  id: TrackId,
+  seed = 42,
+  reverse = false
+): TrackDefinition {
   const N = 160;
   const raw: Array<{ x: number; y: number }> = [];
   const cx = TRACK_W * 0.5;
   const cy = TRACK_H * 0.5;
+  let halfWidth = id === 'oval' ? 40 : 35;
 
-  for (let i = 0; i < N; i++) {
-    const t = (i / N) * Math.PI * 2;
-    if (id === 'oval') {
-      const rx = 225;
-      const ry = 122;
+  if (id === 'random') {
+    const rng = createRng(seed * 7919 + 13);
+    const a2 = (rng() - 0.5) * 0.28;
+    const p2 = rng() * Math.PI * 2;
+    const a3 = (rng() - 0.5) * 0.22;
+    const p3 = rng() * Math.PI * 2;
+    const a4 = (rng() - 0.5) * 0.16;
+    const p4 = rng() * Math.PI * 2;
+    const rxBase = 185 + rng() * 32;
+    const ryBase = 100 + rng() * 20;
+    halfWidth = Math.round((30 + rng() * 9) * 10) / 10;
+
+    for (let i = 0; i < N; i++) {
+      const idx = reverse ? (N - i) % N : i;
+      const t = (idx / N) * Math.PI * 2;
+      const mod =
+        1 +
+        a2 * Math.cos(2 * t + p2) +
+        a3 * Math.sin(3 * t + p3) +
+        a4 * Math.cos(4 * t + p4);
       raw.push({
-        x: cx + rx * Math.cos(t),
-        y: cy + ry * Math.sin(t),
+        x: cx + rxBase * mod * Math.cos(t),
+        y: cy + ryBase * mod * Math.sin(t),
       });
-    } else {
-      // Circuito técnico con chicanes en rectas superior e inferior
-      const rMod = 1 + 0.16 * Math.cos(2 * t) - 0.11 * Math.sin(3 * t);
-      const rx = 210 * rMod;
-      const ry = 114 * (1 + 0.14 * Math.sin(4 * t));
-      raw.push({
-        x: cx + rx * Math.cos(t),
-        y: cy + ry * Math.sin(t),
-      });
+    }
+  } else {
+    for (let i = 0; i < N; i++) {
+      const idx = reverse ? (N - i) % N : i;
+      const t = (idx / N) * Math.PI * 2;
+      if (id === 'oval') {
+        raw.push({
+          x: cx + 225 * Math.cos(t),
+          y: cy + 122 * Math.sin(t),
+        });
+      } else {
+        const rMod = 1 + 0.16 * Math.cos(2 * t) - 0.11 * Math.sin(3 * t);
+        const rx = 210 * rMod;
+        const ry = 114 * (1 + 0.14 * Math.sin(4 * t));
+        raw.push({
+          x: cx + rx * Math.cos(t),
+          y: cy + ry * Math.sin(t),
+        });
+      }
     }
   }
 
@@ -730,8 +762,14 @@ export function buildTrackDefinition(id: TrackId): TrackDefinition {
   const s = waypoints[0];
   return {
     id,
-    label: id === 'oval' ? 'Óvalo de Velocidad' : 'Circuito Técnico S-Chicane',
-    halfWidth: id === 'oval' ? 40 : 35,
+    seed,
+    label:
+      id === 'oval'
+        ? 'Óvalo de Velocidad'
+        : id === 'chicane'
+          ? 'Circuito Técnico S-Chicane'
+          : `Pista Aleatoria #${seed}`,
+    halfWidth,
     waypoints,
     startX: s.x,
     startY: s.y,
@@ -773,10 +811,12 @@ function castTrackSensors(
   y: number,
   heading: number
 ): {
-  distances: [number, number, number, number, number];
+  distances: [number, number, number, number, number, number, number];
   endpoints: Array<{ x: number; y: number }>;
 } {
-  const distances: [number, number, number, number, number] = [1, 1, 1, 1, 1];
+  const distances: [number, number, number, number, number, number, number] = [
+    1, 1, 1, 1, 1, 1, 1,
+  ];
   const endpoints: Array<{ x: number; y: number }> = [];
 
   for (let s = 0; s < SENSOR_ANGLES.length; s++) {
@@ -789,7 +829,6 @@ function castTrackSensors(
       const px = x + cosA * r;
       const py = y + sinA * r;
       if (closestTrackInfo(track, px, py).dist > track.halfWidth) {
-        // Refinar borde por bisección rápida de 3 pasos
         let lo = r - 7;
         let hi = r;
         for (let b = 0; b < 3; b++) {
@@ -815,22 +854,25 @@ function castTrackSensors(
 
 export class TrackDrivingAgent {
   private readonly engine: ArenaAIEngine;
-  private readonly maxReplay = 512;
-  private readonly replayInputs = new Float32Array(512 * 6);
-  private readonly replayTargets = new Float32Array(512 * 2);
+  private readonly maxReplay = 960;
+  private readonly replayInputs = new Float32Array(960 * 8);
+  private readonly replayTargets = new Float32Array(960 * 2);
   private replayCount = 0;
   private replayWriteIdx = 0;
   private totalEpisodes = 0;
+  private trainRounds = 0;
 
   constructor(engine: ArenaAIEngine) {
     this.engine = engine;
   }
 
   resetModel(seed = 307): void {
-    this.engine.buildModel([6, 24, 16, 2], ActivationKind.Tanh, TaskKind.Regression, seed);
+    // 8 entradas egocéntricas [7 rayos LiDAR, velocidad] -> [40 -> 24 -> 2]
+    this.engine.buildModel([8, 40, 24, 2], ActivationKind.Tanh, TaskKind.Regression, seed);
     this.replayCount = 0;
     this.replayWriteIdx = 0;
     this.totalEpisodes = 0;
+    this.trainRounds = 0;
   }
 
   createInitialCar(track: TrackDefinition): CarState {
@@ -856,6 +898,8 @@ export class TrackDrivingAgent {
       car.sensorDistances[2],
       car.sensorDistances[3],
       car.sensorDistances[4],
+      car.sensorDistances[5],
+      car.sensorDistances[6],
       Math.min(1, car.speed / 4.8),
     ]);
   }
@@ -877,13 +921,16 @@ export class TrackDrivingAgent {
     if (car.crashed) return car;
     const steer = Math.max(-1, Math.min(1, steerInput));
     const throttleNorm = Math.max(0, Math.min(1, (throttleInput + 1) * 0.5));
-    const nextSpeed = Math.max(1.2, Math.min(4.8, car.speed * 0.86 + (1.3 + throttleNorm * 3.5) * 0.14));
-    const nextHeading = car.heading + steer * 0.115;
+    const nextSpeed = Math.max(
+      1.1,
+      Math.min(4.8, car.speed * 0.86 + (1.2 + throttleNorm * 3.6) * 0.14)
+    );
+    const nextHeading = car.heading + steer * 0.12;
     const nx = car.x + Math.cos(nextHeading) * nextSpeed;
     const ny = car.y + Math.sin(nextHeading) * nextSpeed;
 
     const info = closestTrackInfo(track, nx, ny);
-    const crashed = info.dist > track.halfWidth - 4;
+    const crashed = info.dist > track.halfWidth - 3.5;
     const wpTotal = track.waypoints.length;
     let laps = car.laps;
     if (car.progressIdx > wpTotal * 0.8 && info.idx < wpTotal * 0.2) {
@@ -907,46 +954,78 @@ export class TrackDrivingAgent {
     };
   }
 
-  private pushSample(feat: Float32Array, steer: number, throttle: number): void {
-    this.replayInputs.set(feat, this.replayWriteIdx * 6);
-    this.replayTargets[this.replayWriteIdx * 2] = Math.max(-1, Math.min(1, steer));
-    this.replayTargets[this.replayWriteIdx * 2 + 1] = Math.max(-1, Math.min(1, throttle));
+  private pushSampleWithMirror(feat: Float32Array, steer: number, throttle: number): void {
+    const clampedSteer = Math.max(-1, Math.min(1, steer));
+    const clampedThrottle = Math.max(-1, Math.min(1, throttle));
+
+    // Muestra original
+    this.replayInputs.set(feat, this.replayWriteIdx * 8);
+    this.replayTargets[this.replayWriteIdx * 2] = clampedSteer;
+    this.replayTargets[this.replayWriteIdx * 2 + 1] = clampedThrottle;
+    this.replayWriteIdx = (this.replayWriteIdx + 1) % this.maxReplay;
+    if (this.replayCount < this.maxReplay) this.replayCount++;
+
+    // Muestra espejo izquierda/derecha para garantizar simetría en curvas en ambos sentidos
+    const offM = this.replayWriteIdx * 8;
+    this.replayInputs[offM] = feat[6];
+    this.replayInputs[offM + 1] = feat[5];
+    this.replayInputs[offM + 2] = feat[4];
+    this.replayInputs[offM + 3] = feat[3];
+    this.replayInputs[offM + 4] = feat[2];
+    this.replayInputs[offM + 5] = feat[1];
+    this.replayInputs[offM + 6] = feat[0];
+    this.replayInputs[offM + 7] = feat[7];
+    this.replayTargets[this.replayWriteIdx * 2] = -clampedSteer;
+    this.replayTargets[this.replayWriteIdx * 2 + 1] = clampedThrottle;
     this.replayWriteIdx = (this.replayWriteIdx + 1) % this.maxReplay;
     if (this.replayCount < this.maxReplay) this.replayCount++;
   }
 
   recordHumanSample(car: CarState, steer: number, throttle: number): void {
-    this.pushSample(this.encodeCarState(car), steer, throttle);
+    this.pushSampleWithMirror(this.encodeCarState(car), steer, throttle);
   }
 
-  trainFromReplay(epochs = 16): NetworkStats | null {
+  trainFromReplay(epochs = 22): NetworkStats | null {
     if (this.replayCount < 8) return null;
     this.engine.loadContinuousBatch(
-      this.replayInputs.subarray(0, this.replayCount * 6),
+      this.replayInputs.subarray(0, this.replayCount * 8),
       this.replayTargets.subarray(0, this.replayCount * 2),
       this.replayCount
     );
-    return this.engine.trainMiniBatch(epochs, Math.min(32, this.replayCount), 0.014, 1e-4);
+    const lr = 0.012 / (1 + 0.14 * this.trainRounds);
+    return this.engine.trainMiniBatch(epochs, Math.min(32, this.replayCount), lr, 1e-4);
   }
 
-  private computeSafeCorrection(track: TrackDefinition, car: CarState): { steer: number; throttle: number } {
-    const [dL60, dL30, dC, dR30, dR60] = car.sensorDistances;
-    const asymNear = dR30 - dL30;
-    const asymWide = dR60 - dL60;
+  private computeSafeCorrection(
+    track: TrackDefinition,
+    car: CarState
+  ): { steer: number; throttle: number } {
+    const [dL72, dL45, dL20, dC, dR20, dR45, dR72] = car.sensorDistances;
+    const asymNear = dR20 - dL20;
+    const asymMid = dR45 - dL45;
+    const asymWide = dR72 - dL72;
     const info = closestTrackInfo(track, car.x, car.y);
-    const centerPull = -(info.lateralSigned / track.halfWidth) * 0.45;
-    const rawSteer = asymNear * 1.9 + asymWide * 0.9 + centerPull;
+    const centerPull = -(info.lateralSigned / track.halfWidth) * 0.38;
+    const rawSteer = asymNear * 1.45 + asymMid * 1.15 + asymWide * 0.55 + centerPull;
     const steer = Math.max(-1, Math.min(1, rawSteer));
-    const throttle = Math.max(-0.2, Math.min(1.0, dC * 1.45 - Math.abs(steer) * 0.65));
+    const throttle = Math.max(
+      -0.4,
+      Math.min(1.0, dC * 1.55 - Math.abs(steer) * 0.75 - (dC < 0.35 ? 0.35 : 0))
+    );
     return { steer, throttle };
   }
 
+  /**
+   * Entrena una política universal egocéntrica recorriendo circuitos aleatorios procedurales
+   * en ambos sentidos para conducir sin reentrenar sobre pistas nuevas nunca vistas.
+   */
   trainAutonomousEpisodes(
-    track: TrackDefinition,
-    episodes = 10
+    currentTrack: TrackDefinition,
+    episodes = 16
   ): {
     episodesTotal: number;
     maxProgressPct: number;
+    zeroShotProgressPct: number;
     lapsCompleted: number;
     loss: number;
     telemetry: NetworkStats['telemetry'] | null;
@@ -956,39 +1035,53 @@ export class TrackDrivingAgent {
     const rng = createRng(5500 + this.totalEpisodes);
 
     for (let ep = 0; ep < episodes; ep++) {
-      let car = this.createInitialCar(track);
-      // Pequeña perturbación inicial para generalizar en cualquier ángulo dentro del carril
-      if (ep > 0) {
-        car = {
-          ...car,
-          heading: car.heading + (rng() - 0.5) * 0.35,
-          x: car.x + (rng() - 0.5) * 14,
-          y: car.y + (rng() - 0.5) * 14,
-        };
-        const sensors = castTrackSensors(track, car.x, car.y, car.heading);
-        car.sensorDistances = sensors.distances;
-        car.sensorEndpoints = sensors.endpoints;
-      }
+      // Alternar entre pistas aleatorias procedurales inéditas y la pista visible en ambos sentidos
+      const epTrack =
+        ep % 5 === 0
+          ? currentTrack
+          : buildTrackDefinition(
+              'random',
+              100 + this.trainRounds * 60 + ep * 17,
+              ep % 2 === 1
+            );
 
-      for (let step = 0; step < 260; step++) {
+      const wp = epTrack.waypoints[Math.floor(rng() * epTrack.waypoints.length)];
+      const startX = wp.x + (rng() - 0.5) * 14;
+      const startY = wp.y + (rng() - 0.5) * 14;
+      const startH = Math.atan2(wp.ty, wp.tx) + (rng() - 0.5) * 0.45;
+      const initSensors = castTrackSensors(epTrack, startX, startY, startH);
+      let car: CarState = {
+        x: startX,
+        y: startY,
+        heading: startH,
+        speed: 1.8 + rng() * 2.0,
+        crashed: false,
+        progressIdx: 0,
+        laps: 0,
+        steps: 0,
+        sensorDistances: initSensors.distances,
+        sensorEndpoints: initSensors.endpoints,
+      };
+
+      for (let step = 0; step < 120; step++) {
         const feat = this.encodeCarState(car);
         const policy = this.predictControl(car);
-        const safe = this.computeSafeCorrection(track, car);
+        const safe = this.computeSafeCorrection(epTrack, car);
 
-        // Guardar corrección centrada (ponderando más cerca de los bordes)
         const minRay = Math.min(...car.sensorDistances);
-        this.pushSample(feat, safe.steer, safe.throttle);
-        if (minRay < 0.3) {
-          this.pushSample(feat, safe.steer, safe.throttle);
+        this.pushSampleWithMirror(feat, safe.steer, safe.throttle);
+        if (minRay < 0.28) {
+          this.pushSampleWithMirror(feat, safe.steer, safe.throttle);
         }
 
-        // Ejecutar política actual mezclada con guía decreciente (DAgger rollout)
-        const guideWeight = Math.max(0.05, 0.55 - this.totalEpisodes * 0.015);
+        const guideWeight = Math.max(0.1, 0.65 - this.totalEpisodes * 0.015);
         const execSteer = policy.steer * (1 - guideWeight) + safe.steer * guideWeight;
         const execThrottle = policy.throttle * (1 - guideWeight) + safe.throttle * guideWeight;
-        car = this.stepPhysics(track, car, execSteer, execThrottle);
+        car = this.stepPhysics(epTrack, car, execSteer, execThrottle);
 
-        const totalProg = ((car.laps * track.waypoints.length + car.progressIdx) / track.waypoints.length) * 100;
+        const totalProg =
+          ((car.laps * epTrack.waypoints.length + car.progressIdx) / epTrack.waypoints.length) *
+          100;
         if (totalProg > bestProgress) bestProgress = totalProg;
         if (car.laps > maxLaps) maxLaps = car.laps;
         if (car.crashed) break;
@@ -996,26 +1089,35 @@ export class TrackDrivingAgent {
       this.totalEpisodes++;
     }
 
-    const trainStats = this.trainFromReplay(18);
-    // Evaluar rollout puro 100% red WASM sin ninguna asistencia
-    const pureEval = this.evaluatePurePolicy(track);
+    const trainStats = this.trainFromReplay(24);
+    this.trainRounds++;
+
+    // Evaluar 100% política WASM pura tanto en pista actual como en circuito aleatorio inédito (Zero-Shot)
+    const pureCurrent = this.evaluatePurePolicy(currentTrack, 320);
+    const unseenTrack = buildTrackDefinition('random', 9991, true);
+    const pureZeroShot = this.evaluatePurePolicy(unseenTrack, 320);
 
     return {
       episodesTotal: this.totalEpisodes,
-      maxProgressPct: Math.max(bestProgress, pureEval.progressPct),
-      lapsCompleted: Math.max(maxLaps, pureEval.laps),
+      maxProgressPct: Math.max(bestProgress, pureCurrent.progressPct),
+      zeroShotProgressPct: pureZeroShot.progressPct,
+      lapsCompleted: Math.max(maxLaps, pureCurrent.laps, pureZeroShot.laps),
       loss: trainStats?.loss ?? 0,
       telemetry: trainStats?.telemetry ?? null,
     };
   }
 
-  evaluatePurePolicy(track: TrackDefinition, maxSteps = 260): { progressPct: number; laps: number; crashed: boolean } {
+  evaluatePurePolicy(
+    track: TrackDefinition,
+    maxSteps = 320
+  ): { progressPct: number; laps: number; crashed: boolean } {
     let car = this.createInitialCar(track);
     let maxProg = 0;
     for (let s = 0; s < maxSteps; s++) {
       const ctrl = this.predictControl(car);
       car = this.stepPhysics(track, car, ctrl.steer, ctrl.throttle);
-      const p = ((car.laps * track.waypoints.length + car.progressIdx) / track.waypoints.length) * 100;
+      const p =
+        ((car.laps * track.waypoints.length + car.progressIdx) / track.waypoints.length) * 100;
       if (p > maxProg) maxProg = p;
       if (car.crashed) break;
     }

@@ -359,108 +359,210 @@ test('06 · RL Juegos: Piedra, Papel o Tijera [12→24→16→3] aprende patrón
   assert.ok(winPct >= 80, `Tasa de victoria en rondas tardías insuficiente: ${winPct.toFixed(1)}%`);
 });
 
-test('06 · RL Juegos: Pista de Carreras [6→24→16→2] aprende conducción LiDAR sin chocar', async () => {
+test('06 · RL Juegos: Piloto Universal [8→40→24→2] generaliza Zero-Shot a pistas aleatorias inéditas', async () => {
   const engine = await createWasmEngine();
-  engine.buildModel([6, 24, 16, 2], ActivationKind.Tanh, TaskKind.Regression, 307);
+  engine.buildModel([8, 40, 24, 2], ActivationKind.Tanh, TaskKind.Regression, 307);
 
-  // Óvalo simple centrado en (320, 190) con rx=225, ry=122, ancho medio=40
-  const N = 120;
-  const wps = [];
-  for (let i = 0; i < N; i++) {
-    const t = (i / N) * Math.PI * 2;
-    wps.push({ x: 320 + 225 * Math.cos(t), y: 190 + 122 * Math.sin(t) });
-  }
-  const closestInfo = (x, y) => {
+  const SENSOR_ANGLES = [-1.25, -0.78, -0.35, 0.0, 0.35, 0.78, 1.25];
+  const MAX_RANGE = 165;
+
+  const makeTrack = (seed, reverse = false) => {
+    const N = 160;
+    const rng = seededPrng(seed * 7919 + 13);
+    const a2 = (rng() - 0.5) * 0.28;
+    const p2 = rng() * Math.PI * 2;
+    const a3 = (rng() - 0.5) * 0.22;
+    const p3 = rng() * Math.PI * 2;
+    const a4 = (rng() - 0.5) * 0.16;
+    const p4 = rng() * Math.PI * 2;
+    const rxBase = 185 + rng() * 32;
+    const ryBase = 100 + rng() * 20;
+    const halfWidth = 30 + rng() * 9;
+    const raw = [];
+    for (let i = 0; i < N; i++) {
+      const idx = reverse ? (N - i) % N : i;
+      const t = (idx / N) * Math.PI * 2;
+      const mod = 1 + a2 * Math.cos(2 * t + p2) + a3 * Math.sin(3 * t + p3) + a4 * Math.cos(4 * t + p4);
+      raw.push({ x: 320 + rxBase * mod * Math.cos(t), y: 190 + ryBase * mod * Math.sin(t) });
+    }
+    const waypoints = raw.map((p, i) => {
+      const prev = raw[(i - 1 + N) % N];
+      const next = raw[(i + 1) % N];
+      const dx = next.x - prev.x;
+      const dy = next.y - prev.y;
+      const len = Math.hypot(dx, dy) || 1;
+      return { x: p.x, y: p.y, tx: dx / len, ty: dy / len };
+    });
+    return {
+      halfWidth,
+      waypoints,
+      startX: waypoints[0].x,
+      startY: waypoints[0].y,
+      startHeading: Math.atan2(waypoints[0].ty, waypoints[0].tx),
+    };
+  };
+
+  const closestInfo = (tr, x, y) => {
     let bestD2 = Infinity;
     let bestIdx = 0;
-    for (let i = 0; i < N; i++) {
-      const dx = x - wps[i].x;
-      const dy = y - wps[i].y;
+    const pts = tr.waypoints;
+    for (let i = 0; i < pts.length; i++) {
+      const dx = x - pts[i].x;
+      const dy = y - pts[i].y;
       const d2 = dx * dx + dy * dy;
       if (d2 < bestD2) {
         bestD2 = d2;
         bestIdx = i;
       }
     }
-    return { dist: Math.sqrt(bestD2), idx: bestIdx };
+    const wp = pts[bestIdx];
+    return {
+      dist: Math.sqrt(bestD2),
+      idx: bestIdx,
+      lateralSigned: wp.tx * (y - wp.y) - wp.ty * (x - wp.x),
+    };
   };
-  const SENSOR_ANGLES = [-1.05, -0.52, 0, 0.52, 1.05];
-  const castSensors = (x, y, heading) => {
-    const d = new Float32Array(5);
-    for (let s = 0; s < 5; s++) {
+
+  const castSensors = (tr, x, y, heading) => {
+    const d = new Float32Array(7);
+    for (let s = 0; s < 7; s++) {
       const ang = heading + SENSOR_ANGLES[s];
-      let hit = 165;
-      for (let r = 8; r <= 165; r += 8) {
-        if (closestInfo(x + Math.cos(ang) * r, y + Math.sin(ang) * r).dist > 40) {
-          hit = r;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      let hit = MAX_RANGE;
+      for (let r = 8; r <= MAX_RANGE; r += 7) {
+        if (closestInfo(tr, x + cosA * r, y + sinA * r).dist > tr.halfWidth) {
+          let lo = r - 7;
+          let hi = r;
+          for (let b = 0; b < 3; b++) {
+            const mid = 0.5 * (lo + hi);
+            if (closestInfo(tr, x + cosA * mid, y + sinA * mid).dist > tr.halfWidth) hi = mid;
+            else lo = mid;
+          }
+          hit = 0.5 * (lo + hi);
           break;
         }
       }
-      d[s] = hit / 165;
+      d[s] = Math.min(1, Math.max(0, hit / MAX_RANGE));
     }
     return d;
   };
 
-  const replayX = new Float32Array(512 * 6);
-  const replayY = new Float32Array(512 * 2);
+  const MAX_REP = 960;
+  const replayX = new Float32Array(MAX_REP * 8);
+  const replayY = new Float32Array(MAX_REP * 2);
   let rCount = 0;
   let rWrite = 0;
+  const pushMirror = (feat, steer, throt) => {
+    replayX.set(feat, rWrite * 8);
+    replayY[rWrite * 2] = steer;
+    replayY[rWrite * 2 + 1] = throt;
+    rWrite = (rWrite + 1) % MAX_REP;
+    if (rCount < MAX_REP) rCount++;
 
-  for (let ep = 0; ep < 14; ep++) {
-    let x = wps[0].x;
-    let y = wps[0].y;
-    let heading = Math.PI / 2;
-    let speed = 2.0;
+    const off = rWrite * 8;
+    replayX[off] = feat[6];
+    replayX[off + 1] = feat[5];
+    replayX[off + 2] = feat[4];
+    replayX[off + 3] = feat[3];
+    replayX[off + 4] = feat[2];
+    replayX[off + 5] = feat[1];
+    replayX[off + 6] = feat[0];
+    replayX[off + 7] = feat[7];
+    replayY[rWrite * 2] = -steer;
+    replayY[rWrite * 2 + 1] = throt;
+    rWrite = (rWrite + 1) % MAX_REP;
+    if (rCount < MAX_REP) rCount++;
+  };
 
-    for (let step = 0; step < 180; step++) {
-      const sens = castSensors(x, y, heading);
-      const feat = Float32Array.from([sens[0], sens[1], sens[2], sens[3], sens[4], speed / 4.8]);
-      const safeSteer = Math.max(-1, Math.min(1, (sens[3] - sens[1]) * 1.9 + (sens[4] - sens[0]) * 0.9));
-      const safeThrot = Math.max(-0.2, Math.min(1, sens[2] * 1.4 - Math.abs(safeSteer) * 0.6));
+  const trainRng = seededPrng(5500);
+  for (let round = 0; round < 2; round++) {
+    for (let ep = 0; ep < 12; ep++) {
+      const tr = makeTrack(100 + round * 60 + ep * 17, ep % 2 === 1);
+      const wp = tr.waypoints[Math.floor(trainRng() * tr.waypoints.length)];
+      let x = wp.x + (trainRng() - 0.5) * 14;
+      let y = wp.y + (trainRng() - 0.5) * 14;
+      let heading = Math.atan2(wp.ty, wp.tx) + (trainRng() - 0.5) * 0.45;
+      let speed = 1.8 + trainRng() * 2.0;
 
-      replayX.set(feat, rWrite * 6);
-      replayY[rWrite * 2] = safeSteer;
-      replayY[rWrite * 2 + 1] = safeThrot;
-      rWrite = (rWrite + 1) % 512;
-      if (rCount < 512) rCount++;
+      for (let step = 0; step < 120; step++) {
+        const d = castSensors(tr, x, y, heading);
+        const feat = Float32Array.from([d[0], d[1], d[2], d[3], d[4], d[5], d[6], Math.min(1, speed / 4.8)]);
+        const info = closestInfo(tr, x, y);
+        const safeSteer = Math.max(
+          -1,
+          Math.min(
+            1,
+            (d[4] - d[2]) * 1.45 +
+              (d[5] - d[1]) * 1.15 +
+              (d[6] - d[0]) * 0.55 -
+              (info.lateralSigned / tr.halfWidth) * 0.38
+          )
+        );
+        const safeThrot = Math.max(
+          -0.4,
+          Math.min(1, d[3] * 1.55 - Math.abs(safeSteer) * 0.75 - (d[3] < 0.35 ? 0.35 : 0))
+        );
+        pushMirror(feat, safeSteer, safeThrot);
+        if (Math.min(...d) < 0.28) pushMirror(feat, safeSteer, safeThrot);
 
-      const pred = engine.predictBatch(feat, 1, 2);
-      const g = Math.max(0.1, 0.55 - ep * 0.03);
-      const steer = pred[0] * (1 - g) + safeSteer * g;
-      const throt = pred[1] * (1 - g) + safeThrot * g;
+        const pred = engine.predictBatch(feat, 1, 2);
+        const g = Math.max(0.1, 0.65 - (round * 12 + ep) * 0.015);
+        const steer = pred[0] * (1 - g) + safeSteer * g;
+        const throt = pred[1] * (1 - g) + safeThrot * g;
 
-      speed = Math.max(1.2, Math.min(4.8, speed * 0.86 + (1.3 + ((throt + 1) * 0.5) * 3.5) * 0.14));
-      heading += steer * 0.115;
-      x += Math.cos(heading) * speed;
-      y += Math.sin(heading) * speed;
-      if (closestInfo(x, y).dist > 36) break;
+        speed = Math.max(1.1, Math.min(4.8, speed * 0.86 + (1.2 + ((throt + 1) * 0.5) * 3.6) * 0.14));
+        heading += steer * 0.12;
+        x += Math.cos(heading) * speed;
+        y += Math.sin(heading) * speed;
+        if (closestInfo(tr, x, y).dist > tr.halfWidth - 3.5) break;
+      }
     }
-
-    engine.loadContinuousBatch(replayX.subarray(0, rCount * 6), replayY.subarray(0, rCount * 2), rCount);
-    const st = engine.trainMiniBatch(18, Math.min(32, rCount), 0.015, 1e-4);
+    engine.loadContinuousBatch(replayX.subarray(0, rCount * 8), replayY.subarray(0, rCount * 2), rCount);
+    const st = engine.trainMiniBatch(24, Math.min(32, rCount), 0.012 / (1 + 0.14 * round), 1e-4);
     assert.equal(st.telemetry.scratchUsedBytes, 0);
   }
 
-  // Evaluación pura 100% política WASM sin asistencia
-  let x = wps[0].x;
-  let y = wps[0].y;
-  let heading = Math.PI / 2;
-  let speed = 2.0;
-  let stepsSurvived = 0;
-  for (let step = 0; step < 180; step++) {
-    const sens = castSensors(x, y, heading);
-    const feat = Float32Array.from([sens[0], sens[1], sens[2], sens[3], sens[4], speed / 4.8]);
-    const pred = engine.predictBatch(feat, 1, 2);
-    const steer = Math.max(-1, Math.min(1, pred[0]));
-    const throt = Math.max(-1, Math.min(1, pred[1]));
-    speed = Math.max(1.2, Math.min(4.8, speed * 0.86 + (1.3 + ((throt + 1) * 0.5) * 3.5) * 0.14));
-    heading += steer * 0.115;
-    x += Math.cos(heading) * speed;
-    y += Math.sin(heading) * speed;
-    if (closestInfo(x, y).dist > 36) break;
-    stepsSurvived++;
-  }
+  // Evaluación 100% política WASM pura sobre 4 pistas aleatorias completamente inéditas (sin reentrenar)
+  const unseenSeeds = [9001, 9002, 9003, 9004];
+  for (let idx = 0; idx < unseenSeeds.length; idx++) {
+    const tr = makeTrack(unseenSeeds[idx], idx % 2 === 1);
+    let x = tr.startX;
+    let y = tr.startY;
+    let heading = tr.startHeading;
+    let speed = 2.0;
+    let prevIdx = 0;
+    let laps = 0;
+    let crashed = false;
+    let maxProg = 0;
 
-  assert.ok(stepsSurvived >= 90, `El piloto autónomo sobrevivió pocos pasos sin chocar: ${stepsSurvived}`);
+    for (let step = 0; step < 300; step++) {
+      const d = castSensors(tr, x, y, heading);
+      const feat = Float32Array.from([d[0], d[1], d[2], d[3], d[4], d[5], d[6], Math.min(1, speed / 4.8)]);
+      const pred = engine.predictBatch(feat, 1, 2);
+      const steer = Math.max(-1, Math.min(1, pred[0]));
+      const throt = Math.max(-1, Math.min(1, pred[1]));
+      speed = Math.max(1.1, Math.min(4.8, speed * 0.86 + (1.2 + ((throt + 1) * 0.5) * 3.6) * 0.14));
+      heading += steer * 0.12;
+      x += Math.cos(heading) * speed;
+      y += Math.sin(heading) * speed;
+      const info = closestInfo(tr, x, y);
+      if (info.dist > tr.halfWidth - 3.5) {
+        crashed = true;
+        break;
+      }
+      if (prevIdx > tr.waypoints.length * 0.8 && info.idx < tr.waypoints.length * 0.2) laps++;
+      prevIdx = info.idx;
+      const prog = ((laps * tr.waypoints.length + info.idx) / tr.waypoints.length) * 100;
+      if (prog > maxProg) maxProg = prog;
+    }
+
+    assert.equal(crashed, false, `Pista aleatoria inédita #${unseenSeeds[idx]} terminó en choque`);
+    assert.ok(
+      maxProg >= 90,
+      `Avance Zero-Shot insuficiente en pista inédita #${unseenSeeds[idx]}: ${maxProg.toFixed(1)}%`
+    );
+  }
   assert.equal(engine.getTelemetry().scratchUsedBytes, 0);
 });
+

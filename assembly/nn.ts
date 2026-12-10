@@ -36,7 +36,7 @@ export const TASK_AUTOENCODER: i32 = 2;
 
 const MAX_LAYERS: i32 = 8;
 const MAX_BATCH: i32 = 1024;
-const MAX_IO_DIM: i32 = 32;
+const MAX_IO_DIM: i32 = 64;
 const MAX_GRID_CELLS: i32 = 4096; // hasta 64x64
 
 // Tablas estáticas en segmento .data (0 bytes en el heap / sin StaticArray)
